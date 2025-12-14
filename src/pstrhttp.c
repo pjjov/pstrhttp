@@ -78,6 +78,29 @@ static void finish_exchange(void *cls) {
     mtx_unlock(&srv->lock);
 }
 
+static int method_from_name(const char *method) {
+#define METHOD_MATCH(name) \
+    if (0 == strcmp(method, #name)) \
+        return PSTRHTTP_##name; \
+
+    switch (method[0]) {
+    /* clang-format off */
+        case 'P':
+            METHOD_MATCH(POST);
+            METHOD_MATCH(PUT);
+            METHOD_MATCH(PATCH);
+            break;
+
+        case 'G': METHOD_MATCH(GET);    break;
+        case 'D': METHOD_MATCH(DELETE); break;
+        case 'H': METHOD_MATCH(HEAD);   break;
+    /* clang-format on */
+    }
+
+#undef METHOD_MATCH
+    return PSTRHTTP_UNKNOWN;
+}
+
 static int accept_exchange(
     struct exchange *ex,
     struct MHD_Connection *conn,
@@ -87,6 +110,7 @@ static int accept_exchange(
     pstrhttp_req_t *req = &ex->request;
     pstrhttp_res_t *res = &ex->response;
     ex->connection = conn;
+    req->method = method_from_name(method);
 
     ex->accepted = PSTRING_TRUE;
     return PSTRING_OK;

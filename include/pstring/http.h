@@ -22,6 +22,16 @@ typedef struct allocator_t allocator_t;
 typedef struct pstring_t pstring_t;
 typedef struct pstrdict_t pstrdict_t;
 
+enum pstrhttp_method {
+    PSTRHTTP_UNKNOWN = 0,
+    PSTRHTTP_HEAD    = 1 << 0,
+    PSTRHTTP_GET     = (1 << 1) | PSTRHTTP_HEAD,
+    PSTRHTTP_POST    = 1 << 2,
+    PSTRHTTP_PUT     = 1 << 3,
+    PSTRHTTP_PATCH   = 1 << 4,
+    PSTRHTTP_DELETE  = 1 << 5,
+};
+
 typedef struct pstrhttp_res_t {
     /** HTTP status code of the response, determined from
         route's return value if not explicitly set by the user.
