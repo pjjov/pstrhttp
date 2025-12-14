@@ -10,14 +10,87 @@
 
 /** HTTP request and response pair **/
 struct exchange {
+    int accepted;
 
+    allocator_t *allocator;
+    pstrhttp_t *server;
+    struct MHD_Connection *connection;
+
+    /* public interface */
+    pstrhttp_req_t request;
+    pstrhttp_res_t response;
+
+    /* free list */
+    struct exchange *next;
 };
 
 struct pstrhttp_t {
     mtx_t lock;
     struct MHD_Daemon *daemon;
     allocator_t *allocator;
+
+    struct exchange *exchangePool;
 };
+
+static struct exchange *alloc_exchange(pstrhttp_t *srv) {
+    struct exchange *ex;
+
+    if (!(ex = allocate(srv->allocator, sizeof(*ex))))
+        return NULL;
+
+    ex->allocator = srv->allocator;
+    ex->server = srv;
+    ex->next = NULL;
+
+    return ex;
+}
+
+static void free_exchange(struct exchange *ex) {
+    deallocate(ex->allocator, ex, sizeof(*ex));
+}
+
+static struct exchange *init_exchange(pstrhttp_t *srv) {
+    struct exchange *ex;
+
+    mtx_lock(&srv->lock);
+    if ((ex = srv->exchangePool))
+        srv->exchangePool = ex->next;
+    mtx_unlock(&srv->lock);
+
+    if (!ex && !(ex = alloc_exchange(srv)))
+        return NULL;
+
+    ex->accepted = PSTRING_FALSE;
+
+    ex->response.status = 0;
+    ex->response.user = NULL;
+    ex->request.user = NULL;
+    return ex;
+}
+
+static void finish_exchange(void *cls) {
+    struct exchange *ex = cls;
+    pstrhttp_t *srv = ex->server;
+
+    mtx_lock(&srv->lock);
+    ex->next = srv->exchangePool;
+    srv->exchangePool = ex;
+    mtx_unlock(&srv->lock);
+}
+
+static int accept_exchange(
+    struct exchange *ex,
+    struct MHD_Connection *conn,
+    const char *url,
+    const char *method
+) {
+    pstrhttp_req_t *req = &ex->request;
+    pstrhttp_res_t *res = &ex->response;
+    ex->connection = conn;
+
+    ex->accepted = PSTRING_TRUE;
+    return PSTRING_OK;
+}
 
 static enum MHD_Result handle_connection (
     void *cls,
@@ -30,6 +103,25 @@ static enum MHD_Result handle_connection (
     void **rcls
 ) {
     pstrhttp_t *srv = cls;
+    struct exchange *ex = *rcls;
+
+    if (!ex && !(ex = init_exchange(srv)))
+        return MHD_NO;
+
+    if (!ex->accepted) {
+        if (accept_exchange(ex, conn, url, method))
+            return MHD_NO;
+
+        *rcls = ex;
+        return MHD_YES;
+    }
+
+    if (*size > 0) {
+        pstrcats((pstring_t *)&ex->request.body, data, *size);
+        *size = 0;
+        return MHD_YES;
+    }
+
     return MHD_NO;
 }
 

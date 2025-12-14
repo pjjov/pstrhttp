@@ -22,6 +22,34 @@ typedef struct allocator_t allocator_t;
 typedef struct pstring_t pstring_t;
 typedef struct pstrdict_t pstrdict_t;
 
+typedef struct pstrhttp_res_t {
+    /** HTTP status code of the response, determined from
+        route's return value if not explicitly set by the user.
+    **/
+    int status;
+
+    /** This pointer can be used freely by the user.
+        It's value will always be `NULL` at the start of the request.
+    **/
+    void *user;
+} pstrhttp_res_t;
+
+typedef struct pstrhttp_req_t {
+    /** Unmodified URL path of the request. **/
+    const pstring_t *url;
+
+    /** HTTP method of the request. **/
+    int method;
+
+    /** The body of the request. **/
+    const pstring_t *body;
+
+    /** This pointer can be used freely by the user.
+        It's value will always be `NULL` at the start of the request.
+    **/
+    void *user;
+} pstrhttp_req_t;
+
 struct pstrhttp_opt {
     int port;
     int daemonFlags;
