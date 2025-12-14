@@ -69,10 +69,19 @@ typedef struct pstrhttp_req_t {
     void *user;
 } pstrhttp_req_t;
 
+/** Route handling callback. **/
+typedef int (pstrhttp_route_fn)(
+    pstrhttp_req_t *request,
+    pstrhttp_res_t *response
+);
+
 struct pstrhttp_opt {
     int port;
     int daemonFlags;
     allocator_t *allocator;
+
+    pstrhttp_route_fn *authRoute;
+    pstrhttp_route_fn *defaultRoute;
 };
 
 /** Opens HTTP server socket using provided options. **/
@@ -80,5 +89,16 @@ PSTR_API pstrhttp_t *pstrhttp_open(struct pstrhttp_opt *options);
 
 /** Closes the previously opened `server`, if not `NULL`. **/
 PSTR_API void pstrhttp_close(pstrhttp_t *server);
+
+/** Adds a `handler` for URL `path` of the `server`.
+    Parameter `mask` can be used to silence unwanted HTTP methods.
+    Possible error codes: PSTRING_EINVAL, PSTRING_ENOMEM.
+**/
+PSTR_API int pstrhttp_route(
+    pstrhttp_t *server,
+    const char *path,
+    int mask,
+    pstrhttp_route_fn *handler
+);
 
 #endif

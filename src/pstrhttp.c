@@ -11,6 +11,14 @@
 #define STRING_BUFFER_COUNT 64
 #define STRING_BUFFER_SIZE 1024
 
+struct route {
+    pstring_t path;
+    int mask;
+    pstrhttp_route_fn *handler;
+
+    struct route *next;
+};
+
 /** HTTP request and response pair **/
 struct exchange {
     int accepted;
@@ -39,6 +47,10 @@ struct pstrhttp_t {
     mtx_t lock;
     struct MHD_Daemon *daemon;
     allocator_t *allocator;
+
+    pstrhttp_route_fn *authRoute;
+    pstrhttp_route_fn *defaultRoute;
+    pstrdict_t *routes;
 
     struct exchange *exchangePool;
 };
@@ -272,6 +284,11 @@ pstrhttp_t *pstrhttp_open(struct pstrhttp_opt *options) {
 
     int mtx = thrd_success == mtx_init(&srv->lock, mtx_plain);
     srv->allocator = options->allocator;
+    srv->exchangePool = NULL;
+
+    srv->authRoute = options->authRoute;
+    srv->defaultRoute = options->defaultRoute;
+    srv->routes = pstrdict_new(NULL, srv->allocator);
 
     srv->daemon = MHD_start_daemon(
         options->daemonFlags,
@@ -283,7 +300,7 @@ pstrhttp_t *pstrhttp_open(struct pstrhttp_opt *options) {
         MHD_OPTION_END
     );
 
-    if (!mtx || !srv->daemon) {
+    if (!mtx || !srv->routes || !srv->daemon) {
         pstrhttp_close(srv);
         return NULL;
     }
@@ -293,5 +310,42 @@ pstrhttp_t *pstrhttp_open(struct pstrhttp_opt *options) {
 
 void pstrhttp_close(pstrhttp_t *srv) {
     MHD_stop_daemon(srv->daemon);
+    pstrdict_free(srv->routes);
     deallocate(srv->allocator, srv, sizeof(*srv));
+}
+
+int pstrhttp_route(
+    pstrhttp_t *srv,
+    const char *path,
+    int mask,
+    pstrhttp_route_fn *fn
+) {
+    struct route *route;
+
+    if (!srv || !path || !fn)
+        return PSTRING_EINVAL;
+
+    if (!(route = allocate(srv->allocator, sizeof(*route))))
+        return PSTRING_ENOMEM;
+
+    if (pstrnew(&route->path, path, 0, srv->allocator)) {
+        deallocate(srv->allocator, route, sizeof(*route));
+        return PSTRING_ENOMEM;
+    }
+
+    route->mask = mask;
+    route->handler = fn;
+    route->next = NULL;
+
+    mtx_lock(&srv->lock);
+    int result = pstrdict_insert(srv->routes, &route->path, route);
+    mtx_unlock(&srv->lock);
+
+    if (result != PSTRING_OK) {
+        pstrfree(&route->path);
+        deallocate(srv->allocator, route, sizeof(*route));
+        return PSTRING_ENOMEM;
+    }
+
+    return PSTRING_OK;
 }
