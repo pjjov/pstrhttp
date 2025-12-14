@@ -8,6 +8,9 @@
 
 #include <threads.h>
 
+#define STRING_BUFFER_COUNT 64
+#define STRING_BUFFER_SIZE 1024
+
 /** HTTP request and response pair **/
 struct exchange {
     int accepted;
@@ -19,6 +22,10 @@ struct exchange {
     /* public interface */
     pstrhttp_req_t request;
     pstrhttp_res_t response;
+
+    /* string allocations */
+    size_t strcount;
+    pstring_t strings[STRING_BUFFER_COUNT];
 
     /* free list */
     struct exchange *next;
@@ -32,11 +39,23 @@ struct pstrhttp_t {
     struct exchange *exchangePool;
 };
 
+pstring_t *alloc_buffer(struct exchange *ex) {
+    if (ex->strcount >= STRING_BUFFER_COUNT)
+        return NULL;
+
+    size_t i = ex->strcount++;
+    pstrclear(&ex->strings[i]);
+    return &ex->strings[i];
+}
+
 static struct exchange *alloc_exchange(pstrhttp_t *srv) {
     struct exchange *ex;
 
     if (!(ex = allocate(srv->allocator, sizeof(*ex))))
         return NULL;
+
+    for (size_t i = 0; i < STRING_BUFFER_COUNT; i++)
+        pstralloc(&ex->strings[i], STRING_BUFFER_SIZE, srv->allocator);
 
     ex->allocator = srv->allocator;
     ex->server = srv;
@@ -46,6 +65,9 @@ static struct exchange *alloc_exchange(pstrhttp_t *srv) {
 }
 
 static void free_exchange(struct exchange *ex) {
+    for (size_t i = 0; i < STRING_BUFFER_COUNT; i++)
+        pstrfree(&ex->strings[i]);
+
     deallocate(ex->allocator, ex, sizeof(*ex));
 }
 
@@ -61,6 +83,10 @@ static struct exchange *init_exchange(pstrhttp_t *srv) {
         return NULL;
 
     ex->accepted = PSTRING_FALSE;
+
+    ex->request.url = alloc_buffer(ex);
+    ex->request.body = alloc_buffer(ex);
+    ex->response.body = alloc_buffer(ex);
 
     ex->response.status = 0;
     ex->response.user = NULL;
@@ -111,6 +137,9 @@ static int accept_exchange(
     pstrhttp_res_t *res = &ex->response;
     ex->connection = conn;
     req->method = method_from_name(method);
+
+    if (pstrcats((pstring_t *)req->url, url, 0))
+        return PSTRING_ENOMEM;
 
     ex->accepted = PSTRING_TRUE;
     return PSTRING_OK;
