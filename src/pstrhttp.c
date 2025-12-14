@@ -23,6 +23,10 @@ struct exchange {
     pstrhttp_req_t request;
     pstrhttp_res_t response;
 
+    /* http headers */
+    pstrdict_t *reqHeaders;
+    pstrdict_t *resHeaders;
+
     /* string allocations */
     size_t strcount;
     pstring_t strings[STRING_BUFFER_COUNT];
@@ -57,6 +61,11 @@ static struct exchange *alloc_exchange(pstrhttp_t *srv) {
     for (size_t i = 0; i < STRING_BUFFER_COUNT; i++)
         pstralloc(&ex->strings[i], STRING_BUFFER_SIZE, srv->allocator);
 
+    ex->reqHeaders = pstrdict_new(NULL, srv->allocator);
+    ex->resHeaders = pstrdict_new(NULL, srv->allocator);
+    pstrdict_reserve(ex->reqHeaders, 32);
+    pstrdict_reserve(ex->resHeaders, 32);
+
     ex->allocator = srv->allocator;
     ex->server = srv;
     ex->next = NULL;
@@ -68,6 +77,8 @@ static void free_exchange(struct exchange *ex) {
     for (size_t i = 0; i < STRING_BUFFER_COUNT; i++)
         pstrfree(&ex->strings[i]);
 
+    pstrdict_free(ex->reqHeaders);
+    pstrdict_free(ex->resHeaders);
     deallocate(ex->allocator, ex, sizeof(*ex));
 }
 
@@ -83,6 +94,10 @@ static struct exchange *init_exchange(pstrhttp_t *srv) {
         return NULL;
 
     ex->accepted = PSTRING_FALSE;
+
+    ex->strcount = 0;
+    pstrdict_clear(ex->reqHeaders);
+    pstrdict_clear(ex->resHeaders);
 
     ex->request.url = alloc_buffer(ex);
     ex->request.body = alloc_buffer(ex);
@@ -127,6 +142,37 @@ static int method_from_name(const char *method) {
     return PSTRHTTP_UNKNOWN;
 }
 
+static enum MHD_Result read_header(
+    void *cls,
+    enum MHD_ValueKind kind,
+    const char *key,
+    const char *value
+) {
+    struct exchange *ex = cls;
+    pstring_t *pkey = alloc_buffer(ex);
+    pstring_t *pvalue = alloc_buffer(ex);
+
+    if (!pkey || !pvalue)
+        return MHD_NO;
+
+    pstrcats(pkey, (char *)key, 0);
+    pstrcats(pvalue, (char *)value, 0);
+
+    pstrdict_set(ex->reqHeaders, pkey, pvalue);
+    return MHD_YES;
+}
+
+static int read_headers(struct exchange *ex) {
+    MHD_get_connection_values(
+        ex->connection,
+        MHD_HEADER_KIND,
+        &read_header,
+        ex
+    );
+
+    return PSTRING_OK;
+}
+
 static int accept_exchange(
     struct exchange *ex,
     struct MHD_Connection *conn,
@@ -140,6 +186,8 @@ static int accept_exchange(
 
     if (pstrcats((pstring_t *)req->url, url, 0))
         return PSTRING_ENOMEM;
+
+    read_headers(ex);
 
     ex->accepted = PSTRING_TRUE;
     return PSTRING_OK;

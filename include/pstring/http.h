@@ -38,6 +38,9 @@ typedef struct pstrhttp_res_t {
     **/
     int status;
 
+    /** HTTP headers to send. **/
+    pstrdict_t *headers;
+
     /** The body of the response. **/
     pstring_t *body;
 
@@ -53,6 +56,9 @@ typedef struct pstrhttp_req_t {
 
     /** HTTP method of the request. **/
     int method;
+
+    /** Request HTTP headers. **/
+    const pstrdict_t *headers;
 
     /** The body of the request. **/
     const pstring_t *body;
