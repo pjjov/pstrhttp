@@ -38,6 +38,9 @@ typedef struct pstrhttp_res_t {
     **/
     int status;
 
+    /** The body of the response. **/
+    pstring_t *body;
+
     /** This pointer can be used freely by the user.
         It's value will always be `NULL` at the start of the request.
     **/

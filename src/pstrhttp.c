@@ -145,6 +145,31 @@ static int accept_exchange(
     return PSTRING_OK;
 }
 
+static enum MHD_Result send_response(struct exchange *ex) {
+    pstrhttp_res_t *pres = &ex->response;
+    struct MHD_Response *res = NULL;
+
+    if (!res) {
+        res = MHD_create_response_from_buffer_with_free_callback_cls(
+            pstrlen(pres->body),
+            pstrbuf(pres->body),
+            &finish_exchange,
+            ex
+        );
+    }
+
+    /* todo: add headers, no pstrdict_each :( */
+
+    enum MHD_Result result = MHD_queue_response(
+        ex->connection,
+        ex->response.status,
+        res
+    );
+
+    MHD_destroy_response(res);
+    return result;
+}
+
 static enum MHD_Result handle_connection (
     void *cls,
     struct MHD_Connection *conn,
@@ -175,7 +200,7 @@ static enum MHD_Result handle_connection (
         return MHD_YES;
     }
 
-    return MHD_NO;
+    return send_response(ex);
 }
 
 struct pstrhttp_opt *fix_options(struct pstrhttp_opt *options) {
