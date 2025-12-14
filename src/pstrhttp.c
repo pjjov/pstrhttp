@@ -131,6 +131,31 @@ static void finish_exchange(void *cls) {
     mtx_unlock(&srv->lock);
 }
 
+static enum MHD_Result send_response(struct exchange *ex) {
+    pstrhttp_res_t *pres = &ex->response;
+    struct MHD_Response *res = NULL;
+
+    if (!res) {
+        res = MHD_create_response_from_buffer_with_free_callback_cls(
+            pstrlen(pres->body),
+            pstrbuf(pres->body),
+            &finish_exchange,
+            ex
+        );
+    }
+
+    /* todo: add headers, no pstrdict_each :( */
+
+    enum MHD_Result result = MHD_queue_response(
+        ex->connection,
+        ex->response.status,
+        res
+    );
+
+    MHD_destroy_response(res);
+    return result;
+}
+
 static int method_from_name(const char *method) {
 #define METHOD_MATCH(name) \
     if (0 == strcmp(method, #name)) \
@@ -191,6 +216,7 @@ static int accept_exchange(
     const char *url,
     const char *method
 ) {
+    pstrhttp_route_fn *auth = ex->server->authRoute;
     pstrhttp_req_t *req = &ex->request;
     pstrhttp_res_t *res = &ex->response;
     ex->connection = conn;
@@ -201,33 +227,58 @@ static int accept_exchange(
 
     read_headers(ex);
 
+    if (auth && !auth(req, res))
+        send_response(ex);
+
     ex->accepted = PSTRING_TRUE;
     return PSTRING_OK;
 }
 
-static enum MHD_Result send_response(struct exchange *ex) {
-    pstrhttp_res_t *pres = &ex->response;
-    struct MHD_Response *res = NULL;
+static int errno_to_http(int errno) {
+    if (errno >= 100 && errno <= 599)
+        return errno;
 
-    if (!res) {
-        res = MHD_create_response_from_buffer_with_free_callback_cls(
-            pstrlen(pres->body),
-            pstrbuf(pres->body),
-            &finish_exchange,
-            ex
-        );
+    switch (errno > 0 ? -errno : errno) {
+    /* clang-format off */
+    case 0:               return 200;
+    case PSTRING_ENOENT:  return 404;
+    case PSTRING_EINTR:   return 500;
+    case PSTRING_EIO:     return 500;
+    case PSTRING_ENOMEM:  return 500;
+    case PSTRING_EEXIST:  return 400;
+    case PSTRING_EINVAL:  return 400;
+    case PSTRING_ENOSYS:  return 501;
+    case PSTRING_ENODATA: return 404;
+    default:              return 500;
+    /* clang-format on */
     }
+}
 
-    /* todo: add headers, no pstrdict_each :( */
+static pstrhttp_route_fn *find_route(pstrhttp_t *srv, pstrhttp_req_t *req) {
+    mtx_lock(&srv->lock);
+    struct route *route = pstrdict_get(srv->routes, req->url);
+    mtx_unlock(&srv->lock);
 
-    enum MHD_Result result = MHD_queue_response(
-        ex->connection,
-        ex->response.status,
-        res
-    );
+    if (route && (0 == route->mask || (req->method & route->mask)))
+        return route->handler;
 
-    MHD_destroy_response(res);
-    return result;
+    return srv->defaultRoute;
+}
+
+static int handle_exchange(struct exchange *ex) {
+    pstrhttp_route_fn *route;
+    pstrhttp_req_t *req = &ex->request;
+    pstrhttp_res_t *res = &ex->response;
+
+    if (!(route = find_route(ex->server, req)))
+        return PSTRING_ENOENT;
+
+    int result = route(req, res);
+
+    if (res->status == 0)
+        res->status = errno_to_http(result);
+
+    return PSTRING_OK;
 }
 
 static enum MHD_Result handle_connection (
@@ -260,6 +311,7 @@ static enum MHD_Result handle_connection (
         return MHD_YES;
     }
 
+    handle_exchange(ex);
     return send_response(ex);
 }
 
