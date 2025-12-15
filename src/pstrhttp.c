@@ -6,6 +6,11 @@
 #include <pstring/pstring.h>
 #include <pstring/pstrdict.h>
 
+#ifndef _WIN32
+    #include <fcntl.h>
+    #include <sys/stat.h>
+#endif
+
 #include <threads.h>
 
 #define STRING_BUFFER_COUNT 64
@@ -123,6 +128,7 @@ static struct exchange *init_exchange(pstrhttp_t *srv) {
     ex->request.url = alloc_buffer(ex);
     ex->request.body = alloc_buffer(ex);
     ex->response.body = alloc_buffer(ex);
+    ex->response.path = NULL;
 
     ex->response.status = 0;
     ex->response.user = NULL;
@@ -140,9 +146,37 @@ static void finish_exchange(void *cls) {
     mtx_unlock(&srv->lock);
 }
 
+static struct MHD_Response *send_file(struct exchange *ex, const char *path) {
+#ifdef _WIN32
+    pstring_t *buf = alloc_buffer(ex);
+    if (pstrread(buf, path))
+        goto fail;
+
+    ex->response.body = buf;
+#else
+    int fd = open(path, O_RDONLY);
+
+    if (fd != -1)
+        goto fail;
+
+    struct stat sbuf;
+    fstat(fd, &sbuf);
+    size_t size = sbuf.st_size;
+
+    return MHD_create_response_from_fd(size, fd);
+#endif
+
+fail:
+    ex->response.status = 404;
+    return NULL;
+}
+
 static enum MHD_Result send_response(struct exchange *ex) {
     pstrhttp_res_t *pres = &ex->response;
     struct MHD_Response *res = NULL;
+
+    if (pres->path)
+        res = send_file(ex, pres->path);
 
     if (!res) {
         res = MHD_create_response_from_buffer_with_free_callback_cls(

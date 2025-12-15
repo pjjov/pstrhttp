@@ -44,6 +44,11 @@ typedef struct pstrhttp_res_t {
     /** The body of the response. **/
     pstring_t *body;
 
+    /** File to use as the body of the response.
+        If file is not found, original `body` will be sent.
+    **/
+    const char *path;
+
     /** This pointer can be used freely by the user.
         It's value will always be `NULL` at the start of the request.
     **/
