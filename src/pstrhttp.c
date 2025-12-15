@@ -11,6 +11,9 @@
 #define STRING_BUFFER_COUNT 64
 #define STRING_BUFFER_SIZE 1024
 
+#define container_of(ptr, type, member) \
+    ((type *)((char *)(1 ? (ptr) : &((type *)0)->member) - offsetof(type, member)))
+
 struct route {
     pstring_t path;
     int mask;
@@ -362,6 +365,11 @@ pstrhttp_t *pstrhttp_open(struct pstrhttp_opt *options) {
 
 void pstrhttp_close(pstrhttp_t *srv) {
     MHD_stop_daemon(srv->daemon);
+
+    struct exchange *ex = srv->exchangePool;
+    for (; ex; ex = ex->next)
+        free_exchange(ex);
+
     pstrdict_free(srv->routes);
     deallocate(srv->allocator, srv, sizeof(*srv));
 }
@@ -400,4 +408,31 @@ int pstrhttp_route(
     }
 
     return PSTRING_OK;
+}
+
+pstring_t *pstrhttp_buffer(pstrhttp_res_t *res) {
+    if (!res)
+        return NULL;
+
+    struct exchange *xchg = container_of(res, struct exchange, response);
+    return alloc_buffer(xchg);
+}
+
+int pstrhttp_header(
+    pstrhttp_res_t *res,
+    const char *key,
+    const char *value
+) {
+    if (!res || !key || !value)
+        return PSTRING_EINVAL;
+
+    pstring_t *pkey = pstrhttp_buffer(res);
+    pstring_t *pvalue = pstrhttp_buffer(res);
+
+    if (!pkey || !pvalue)
+        return PSTRING_ENOMEM;
+
+    pstrcats(pkey, key, 0);
+    pstrcats(pvalue, value, 0);
+    return pstrdict_set(res->headers, pkey, pvalue);
 }

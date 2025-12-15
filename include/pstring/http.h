@@ -101,4 +101,18 @@ PSTR_API int pstrhttp_route(
     pstrhttp_route_fn *handler
 );
 
+/** Returns an empty string buffer that is allocated for the duration of
+    the HTTP exchange. Buffers are reused for following exchanges.
+**/
+PSTR_API pstring_t *pstrhttp_buffer(pstrhttp_res_t *res);
+
+/** Sets HTTP header key-value pair of the response
+    Possible error codes: PSTRING_EINVAL, PSTRING_ENOMEM.
+**/
+PSTR_API int pstrhttp_header(
+    pstrhttp_res_t *res,
+    const char *key,
+    const char *value
+);
+
 #endif
