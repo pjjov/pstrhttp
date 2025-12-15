@@ -501,7 +501,22 @@ pstring_t *pstrhttp_buffer(pstrhttp_res_t *res) {
     return alloc_buffer(xchg);
 }
 
-int pstrhttp_header(
+const char *pstrhttp_get_header(
+    pstrhttp_req_t *req,
+    const char *key
+) {
+    if (!req || !key)
+        return NULL;
+
+    pstring_t pkey;
+    pstrwrap(&pkey, (char *)key, 0, 0);
+
+    const pstring_t *value = pstrdict_get(req->headers, &pkey);
+
+    return value ? pstrbuf(value) : NULL;
+}
+
+int pstrhttp_set_header(
     pstrhttp_res_t *res,
     const char *key,
     const char *value

@@ -126,10 +126,18 @@ PSTR_API int pstrhttp_route(
 **/
 PSTR_API pstring_t *pstrhttp_buffer(pstrhttp_res_t *res);
 
-/** Sets HTTP header key-value pair of the response
+/** Gets HTTP header key-value pair of the request.
     Possible error codes: PSTRING_EINVAL, PSTRING_ENOMEM.
 **/
-PSTR_API int pstrhttp_header(
+PSTR_API const char *pstrhttp_get_header(
+    pstrhttp_req_t *req,
+    const char *key
+);
+
+/** Sets HTTP header key-value pair of the response.
+    Possible error codes: PSTRING_EINVAL, PSTRING_ENOMEM.
+**/
+PSTR_API int pstrhttp_set_header(
     pstrhttp_res_t *res,
     const char *key,
     const char *value
