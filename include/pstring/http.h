@@ -83,12 +83,24 @@ typedef int (pstrhttp_route_fn)(
     pstrhttp_res_t *response
 );
 
+/** Server options. **/
 struct pstrhttp_opt {
+    /** Socket port. **/
     int port;
+
+    /** Flags for starting a MHD_Daemon. **/
     int daemonFlags;
+
+    /** Custom allocator to use. **/
     allocator_t *allocator;
 
+    /** Route called before receiving request body and routing the URL.
+        If `PSTRING_FALSE` is returned, the generated response is sent
+        without routing or receiving the request body.
+    **/
     pstrhttp_route_fn *authRoute;
+
+    /** Route called if no matching route is found for requested URL. **/
     pstrhttp_route_fn *defaultRoute;
 };
 
