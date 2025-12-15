@@ -57,6 +57,9 @@ typedef struct pstrhttp_req_t {
     /** HTTP method of the request. **/
     int method;
 
+    /** URL query parameters. **/
+    const pstrdict_t *query;
+
     /** Request HTTP headers. **/
     const pstrdict_t *headers;
 

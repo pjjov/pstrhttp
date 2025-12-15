@@ -38,6 +38,9 @@ struct exchange {
     pstrdict_t *reqHeaders;
     pstrdict_t *resHeaders;
 
+    /* url quert parameters */
+    pstrdict_t *query;
+
     /* string allocations */
     size_t strcount;
     pstring_t strings[STRING_BUFFER_COUNT];
@@ -78,8 +81,10 @@ static struct exchange *alloc_exchange(pstrhttp_t *srv) {
 
     ex->reqHeaders = pstrdict_new(NULL, srv->allocator);
     ex->resHeaders = pstrdict_new(NULL, srv->allocator);
+    ex->query = pstrdict_new(NULL, srv->allocator);
     pstrdict_reserve(ex->reqHeaders, 32);
     pstrdict_reserve(ex->resHeaders, 32);
+    pstrdict_reserve(ex->query, 32);
 
     ex->allocator = srv->allocator;
     ex->server = srv;
@@ -113,6 +118,7 @@ static struct exchange *init_exchange(pstrhttp_t *srv) {
     ex->strcount = 0;
     pstrdict_clear(ex->reqHeaders);
     pstrdict_clear(ex->resHeaders);
+    pstrdict_clear(ex->query);
 
     ex->request.url = alloc_buffer(ex);
     ex->request.body = alloc_buffer(ex);
@@ -182,13 +188,12 @@ static int method_from_name(const char *method) {
     return PSTRHTTP_UNKNOWN;
 }
 
-static enum MHD_Result read_header(
-    void *cls,
-    enum MHD_ValueKind kind,
+static int insert_pair(
+    struct exchange *ex,
+    pstrdict_t *dict,
     const char *key,
     const char *value
 ) {
-    struct exchange *ex = cls;
     pstring_t *pkey = alloc_buffer(ex);
     pstring_t *pvalue = alloc_buffer(ex);
 
@@ -198,15 +203,42 @@ static enum MHD_Result read_header(
     pstrcats(pkey, (char *)key, 0);
     pstrcats(pvalue, (char *)value, 0);
 
-    pstrdict_set(ex->reqHeaders, pkey, pvalue);
+    pstrdict_set(dict, pkey, pvalue);
     return MHD_YES;
 }
 
-static int read_headers(struct exchange *ex) {
+static enum MHD_Result read_header(
+    void *cls,
+    enum MHD_ValueKind kind,
+    const char *key,
+    const char *value
+) {
+    struct exchange *ex = cls;
+    return insert_pair(ex, ex->reqHeaders, key, value);
+}
+
+static enum MHD_Result read_query(
+    void *cls,
+    enum MHD_ValueKind kind,
+    const char *key,
+    const char *value
+) {
+    struct exchange *ex = cls;
+    return insert_pair(ex, ex->query, key, value);
+}
+
+static int read_params(struct exchange *ex) {
     MHD_get_connection_values(
         ex->connection,
         MHD_HEADER_KIND,
         &read_header,
+        ex
+    );
+
+    MHD_get_connection_values(
+        ex->connection,
+        MHD_GET_ARGUMENT_KIND,
+        &read_query,
         ex
     );
 
@@ -228,7 +260,7 @@ static int accept_exchange(
     if (pstrcats((pstring_t *)req->url, url, 0))
         return PSTRING_ENOMEM;
 
-    read_headers(ex);
+    read_params(ex);
 
     if (auth && !auth(req, res))
         send_response(ex);
@@ -329,7 +361,7 @@ struct pstrhttp_opt *fix_options(struct pstrhttp_opt *options) {
 }
 
 pstrhttp_t *pstrhttp_open(struct pstrhttp_opt *options) {
-    struct pstrhttp_opt _options;
+    struct pstrhttp_opt _options = { 0 };
     options = fix_options(options ? options : &_options);
 
     pstrhttp_t *srv;
