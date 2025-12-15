@@ -8,6 +8,8 @@
 #ifndef PSTRING_HTTP_H
 #define PSTRING_HTTP_H
 
+#include <stddef.h>
+
 #ifndef PSTR_INLINE
     #define PSTR_INLINE static inline
 #endif
@@ -125,6 +127,16 @@ PSTR_API int pstrhttp_route(
     the HTTP exchange. Buffers are reused for following exchanges.
 **/
 PSTR_API pstring_t *pstrhttp_buffer(pstrhttp_res_t *res);
+
+/** Returns a string buffer with contents of `str` that is allocated
+    for the duration of the HTTP exchange. If `length` is zero, `str`
+    is treated as a null-terminated string.
+**/
+PSTR_API pstring_t *pstrhttp_string(
+    pstrhttp_res_t *res,
+    const char *str,
+    size_t length
+);
 
 /** Gets HTTP header key-value pair of the request.
     Possible error codes: PSTRING_EINVAL, PSTRING_ENOMEM.

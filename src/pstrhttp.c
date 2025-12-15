@@ -501,6 +501,21 @@ pstring_t *pstrhttp_buffer(pstrhttp_res_t *res) {
     return alloc_buffer(xchg);
 }
 
+pstring_t *pstrhttp_string(
+    pstrhttp_res_t *res,
+    const char *str,
+    size_t length
+) {
+    if (!res || (!str && length > 0))
+        return NULL;
+
+    pstring_t *buffer = pstrhttp_buffer(res);
+    if (buffer && length > 0)
+        pstrcats(buffer, str, length);
+
+    return buffer;
+}
+
 const char *pstrhttp_get_header(
     pstrhttp_req_t *req,
     const char *key
