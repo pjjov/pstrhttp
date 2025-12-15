@@ -137,6 +137,10 @@ static struct exchange *init_exchange(pstrhttp_t *srv) {
     ex->response.body = alloc_buffer(ex);
     ex->response.path = NULL;
 
+    ex->request.headers = ex->reqHeaders;
+    ex->request.query = ex->query;
+    ex->response.headers = ex->resHeaders;
+
     ex->response.status = 0;
     ex->response.user = NULL;
     ex->request.user = NULL;
@@ -178,6 +182,12 @@ fail:
     return NULL;
 }
 
+static int send_header(void *user, pstring_t *key, void *value) {
+    struct MHD_Response *res = user;
+    MHD_add_response_header(res, pstrbuf(key), pstrbuf((pstring_t *)value));
+    return PSTRING_OK;
+}
+
 static enum MHD_Result send_response(struct exchange *ex) {
     pstrhttp_res_t *pres = &ex->response;
     struct MHD_Response *res = NULL;
@@ -194,7 +204,7 @@ static enum MHD_Result send_response(struct exchange *ex) {
         );
     }
 
-    /* todo: add headers, no pstrdict_each :( */
+    pstrdict_each(ex->resHeaders, send_header, res);
 
     enum MHD_Result result = MHD_queue_response(
         ex->connection,
