@@ -142,9 +142,25 @@ PSTR_API pstring_t *pstrhttp_string(
 );
 
 /** Gets HTTP header key-value pair of the request.
-    Possible error codes: PSTRING_EINVAL, PSTRING_ENOMEM.
+    Possible error codes: PSTRING_EINVAL.
 **/
 PSTR_API const char *pstrhttp_get_header(
+    pstrhttp_req_t *req,
+    const char *key
+);
+
+/** Gets URL query parameter of the request.
+    Possible error codes: PSTRING_EINVAL.
+**/
+PSTR_API const char *pstrhttp_get_query(
+    pstrhttp_req_t *req,
+    const char *key
+);
+
+/** Gets URL path parameter of the request.
+    Possible error codes: PSTRING_EINVAL.
+**/
+PSTR_API const char *pstrhttp_get_param(
     pstrhttp_req_t *req,
     const char *key
 );

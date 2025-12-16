@@ -623,14 +623,23 @@ const char *pstrhttp_get_header(
     pstrhttp_req_t *req,
     const char *key
 ) {
-    if (!req || !key)
-        return NULL;
+    pstring_t *value = pstrdict_gets(req->headers, key, 0);
+    return value ? pstrbuf(value) : NULL;
+}
 
-    pstring_t pkey;
-    pstrwrap(&pkey, (char *)key, 0, 0);
+const char *pstrhttp_get_query(
+    pstrhttp_req_t *req,
+    const char *key
+) {
+    pstring_t *value = pstrdict_gets(req->query, key, 0);
+    return value ? pstrbuf(value) : NULL;
+}
 
-    const pstring_t *value = pstrdict_get(req->headers, &pkey);
-
+const char *pstrhttp_get_param(
+    pstrhttp_req_t *req,
+    const char *key
+) {
+    pstring_t *value = pstrdict_gets(req->params, key, 0);
     return value ? pstrbuf(value) : NULL;
 }
 
