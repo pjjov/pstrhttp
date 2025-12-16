@@ -22,6 +22,7 @@
 
 #define STRING_BUFFER_COUNT 64
 #define STRING_BUFFER_SIZE 1024
+#define PARAM_MAX 8
 
 #define container_of(ptr, type, member) \
     ((type *)((char *)(1 ? (ptr) : &((type *)0)->member) - offsetof(type, member)))
@@ -50,8 +51,9 @@ struct exchange {
     pstrdict_t *reqHeaders;
     pstrdict_t *resHeaders;
 
-    /* url quert parameters */
+    /* url parameters */
     pstrdict_t *query;
+    pstrdict_t *params;
 
     /* string allocations */
     size_t strcount;
@@ -68,6 +70,7 @@ struct pstrhttp_t {
 
     pstrhttp_route_fn *authRoute;
     pstrhttp_route_fn *defaultRoute;
+    struct route *paramRoutes;
     pstrdict_t *routes;
 
     struct exchange *exchangePool;
@@ -94,9 +97,11 @@ static struct exchange *alloc_exchange(pstrhttp_t *srv) {
     ex->reqHeaders = pstrdict_new(NULL, srv->allocator);
     ex->resHeaders = pstrdict_new(NULL, srv->allocator);
     ex->query = pstrdict_new(NULL, srv->allocator);
+    ex->params = pstrdict_new(NULL, srv->allocator);
     pstrdict_reserve(ex->reqHeaders, 32);
     pstrdict_reserve(ex->resHeaders, 32);
     pstrdict_reserve(ex->query, 32);
+    pstrdict_reserve(ex->params, 32);
 
     ex->allocator = srv->allocator;
     ex->server = srv;
@@ -131,6 +136,7 @@ static struct exchange *init_exchange(pstrhttp_t *srv) {
     pstrdict_clear(ex->reqHeaders);
     pstrdict_clear(ex->resHeaders);
     pstrdict_clear(ex->query);
+    pstrdict_clear(ex->params);
 
     ex->request.url = alloc_buffer(ex);
     ex->request.body = alloc_buffer(ex);
@@ -139,6 +145,7 @@ static struct exchange *init_exchange(pstrhttp_t *srv) {
 
     ex->request.headers = ex->reqHeaders;
     ex->request.query = ex->query;
+    ex->request.params = ex->params;
     ex->response.headers = ex->resHeaders;
 
     ex->response.status = 0;
@@ -305,6 +312,7 @@ static int accept_exchange(
     pstrhttp_route_fn *auth = ex->server->authRoute;
     pstrhttp_req_t *req = &ex->request;
     pstrhttp_res_t *res = &ex->response;
+
     ex->connection = conn;
     req->method = method_from_name(method);
 
@@ -340,12 +348,96 @@ static int errno_to_http(int errno) {
     }
 }
 
+static const char *next_path_chunk(const char *path) {
+    const char *next = strchr(path, '/');
+    return next ? next : strchr(path, '\0');
+}
+
+static int match_path(
+    pstrhttp_req_t *req,
+    struct route *route,
+    pstring_t *out
+) {
+    const char *url = pstrbuf(req->url);
+    const char *patt = pstrbuf(&route->path);
+    int n = 0;
+
+    while (*url && *patt) {
+        const char *nextUrl = next_path_chunk(url + 1);
+        const char *nextPatt = next_path_chunk(patt + 1);
+
+        if (patt[1] == ':') {
+            pstrrange(&out[n++], NULL, patt + 2, nextPatt);
+            pstrrange(&out[n++], NULL, url + 1, nextUrl);
+        } else {
+            size_t length = nextUrl - url;
+
+            if (length != nextPatt - patt)
+                return -1;
+
+            if (memcmp(url, patt, length))
+                return -1;
+        }
+
+        url = nextUrl;
+        patt = nextPatt;
+    }
+
+    if (*url != *patt)
+        return -1;
+
+    return n;
+}
+
+static void save_path_params(struct exchange *ex, pstring_t *params, int n) {
+    for (int i = 0; i < n / 2; i++) {
+        pstring_t *key = alloc_buffer(ex);
+        pstring_t *value = alloc_buffer(ex);
+
+        if (!key || !value)
+            return;
+
+        pstrcat(key, &params[2 * i]);
+        pstrcat(value, &params[2 * i + 1]);
+        pstrdict_set(ex->params, key, value);
+    }
+}
+
+static struct route *match_route(
+    pstrhttp_t *srv,
+    pstrhttp_req_t *req,
+    struct route *route
+) {
+    pstring_t params[PARAM_MAX];
+    int n = -1;
+
+    for (; route; route = route->next) {
+        if (!(0 == route->mask || (req->method & route->mask)))
+            continue;
+
+        if (-1 != (n = match_path(req, route, params)))
+            break;
+    }
+
+    if (!route || n < 0)
+        return NULL;
+
+    struct exchange *ex = container_of(req, struct exchange, request);
+    save_path_params(ex, params, n);
+
+    return route;
+}
+
 static pstrhttp_route_fn *find_route(pstrhttp_t *srv, pstrhttp_req_t *req) {
     mtx_lock(&srv->lock);
+    struct route *paramRoutes = srv->paramRoutes;
     struct route *route = pstrdict_get(srv->routes, req->url);
     mtx_unlock(&srv->lock);
 
     if (route && (0 == route->mask || (req->method & route->mask)))
+        return route->handler;
+
+    if ((route = match_route(srv, req, paramRoutes)))
         return route->handler;
 
     return srv->defaultRoute;
@@ -426,6 +518,7 @@ pstrhttp_t *pstrhttp_open(struct pstrhttp_opt *options) {
 
     srv->authRoute = options->authRoute;
     srv->defaultRoute = options->defaultRoute;
+    srv->paramRoutes = NULL;
     srv->routes = pstrdict_new(NULL, srv->allocator);
 
     srv->daemon = MHD_start_daemon(
@@ -480,8 +573,18 @@ int pstrhttp_route(
     route->handler = fn;
     route->next = NULL;
 
+    int hasParams = NULL != pstrchr(&route->path, ':');
+    int result = PSTRING_OK;
+
     mtx_lock(&srv->lock);
-    int result = pstrdict_insert(srv->routes, &route->path, route);
+
+    if (hasParams) {
+        route->next = srv->paramRoutes;
+        srv->paramRoutes = route;
+    } else {
+        result = pstrdict_insert(srv->routes, &route->path, route);
+    }
+
     mtx_unlock(&srv->lock);
 
     if (result != PSTRING_OK) {
