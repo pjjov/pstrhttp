@@ -107,6 +107,9 @@ struct pstrhttp_opt {
 
     /** Route called if no matching route is found for requested URL. **/
     pstrhttp_route_fn *defaultRoute;
+
+    /** Route called before sending the response. **/
+    pstrhttp_route_fn *finishRoute;
 };
 
 /** Opens HTTP server socket using provided options. **/

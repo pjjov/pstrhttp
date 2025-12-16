@@ -70,6 +70,7 @@ struct pstrhttp_t {
 
     pstrhttp_route_fn *authRoute;
     pstrhttp_route_fn *defaultRoute;
+    pstrhttp_route_fn *finishRoute;
     struct route *paramRoutes;
     pstrdict_t *routes;
 
@@ -456,6 +457,8 @@ static int handle_exchange(struct exchange *ex) {
     if (res->status == 0)
         res->status = errno_to_http(result);
 
+    if (ex->server->finishRoute)
+        ex->server->finishRoute(req, res);
     return PSTRING_OK;
 }
 
@@ -518,6 +521,7 @@ pstrhttp_t *pstrhttp_open(struct pstrhttp_opt *options) {
 
     srv->authRoute = options->authRoute;
     srv->defaultRoute = options->defaultRoute;
+    srv->finishRoute = options->finishRoute;
     srv->paramRoutes = NULL;
     srv->routes = pstrdict_new(NULL, srv->allocator);
 
