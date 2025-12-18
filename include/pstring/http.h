@@ -93,6 +93,9 @@ struct pstrhttp_opt {
     /** Socket port. **/
     int port;
 
+    /** Listening socket to use. (overrides port option) **/
+    int socket;
+
     /** Flags for starting a MHD_Daemon. **/
     int daemonFlags;
 

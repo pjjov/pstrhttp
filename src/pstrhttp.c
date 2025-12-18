@@ -532,6 +532,8 @@ pstrhttp_t *pstrhttp_open(struct pstrhttp_opt *options) {
         NULL,
         handle_connection,
         srv,
+        options->socket > 0 ? MHD_OPTION_LISTEN_SOCKET : MHD_OPTION_END,
+        options->socket,
         MHD_OPTION_END
     );
 
