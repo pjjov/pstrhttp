@@ -543,12 +543,28 @@ pstrhttp_t *pstrhttp_open(struct pstrhttp_opt *options) {
     return srv;
 }
 
+static int free_route(void *user, pstring_t *key, void *item) {
+    pstrhttp_t *srv = user;
+    struct route *route = item;
+
+    pstrfree(&route->path);
+    deallocate(srv->allocator, route, sizeof(*route));
+
+    if (route->next)
+        free_route(user, NULL, route->next);
+
+    return PSTRING_OK;
+}
+
 void pstrhttp_close(pstrhttp_t *srv) {
     MHD_stop_daemon(srv->daemon);
 
     struct exchange *ex = srv->exchangePool;
     for (; ex; ex = ex->next)
         free_exchange(ex);
+
+    free_route(srv, NULL, srv->paramRoutes);
+    pstrdict_each(srv->routes, free_route, srv);
 
     pstrdict_free(srv->routes);
     deallocate(srv->allocator, srv, sizeof(*srv));
