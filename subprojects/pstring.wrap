@@ -1,0 +1,10 @@
+[wrap-file]
+directory = pstring-1.2
+
+source_url      = https://github.com/pjjov/pstring/archive/refs/tags/v1.2.zip
+source_filename = pstring-v1.2.zip
+source_hash     = b736543465b6867ae2f7acc13cc8ab59ec697ef946128fa247db67e14edb8890
+
+[provide]
+dependency_names = pstring
+
