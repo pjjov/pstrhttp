@@ -1,0 +1,8 @@
+[wrap-file]
+directory = allocator_t-1.2.2
+source_url = https://github.com/pjjov/allocator_t/archive/refs/tags/v1.2.2.tar.gz
+source_filename = allocator_t-v1.2.2.tar.gz
+source_hash = 5a4e9977f3bb844535a06696e0528ad709a7bf896daa8c3d640ed4287bcdef3e
+
+[provide]
+dependency_names = allocator_t

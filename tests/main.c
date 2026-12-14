@@ -1,0 +1,15 @@
+/*  pstrhttp -- Pstring wrapper for HTTP servers
+
+    Copyright 2025-2026 Предраг Јовановић
+    SPDX-FileCopyrightText: 2025-2026 Предраг Јовановић
+    SPDX-License-Identifier: Apache-2.0
+*/
+
+#include "tests.h"
+
+static const pf_suite_t suites[] = {
+    { "lifecycle", 1, lifecycle_tests },
+    { 0 },
+};
+
+int main(int argc, char **argv) { return pf_test_main(argc, argv, suites); }

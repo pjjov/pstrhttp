@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2025-2026 Предраг Јовановић
+# SPDX-License-Identifier: Apache-2.0
+
+option('microhttpd', type: 'feature', value: 'auto',
+    description: 'Build the libmicrohttpd backend')
+option('lws', type: 'feature', value: 'auto',
+    description: 'Build the libwebsockets backend')
+option('fastcgi', type: 'feature', value: 'auto',
+    description: 'Build the FastCGI backend')
+option('http1', type: 'feature', value: 'enabled',
+    description: 'Build the built-in HTTP/1.1 backend')
+option('json', type: 'feature', value: 'auto',
+    description: 'Build the JSON helpers (pstring/http/json.h) over pstring-serde')
+option('tests', type: 'boolean', value: true,
+    description: 'Build the test suite')

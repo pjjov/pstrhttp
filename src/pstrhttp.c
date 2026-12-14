@@ -1,0 +1,262 @@
+/*  pstrhttp -- Pstring wrapper for HTTP servers
+
+    Copyright 2025-2026 Предраг Јовановић
+    SPDX-FileCopyrightText: 2025-2026 Предраг Јовановић
+    SPDX-License-Identifier: Apache-2.0
+*/
+
+/*  Server lifecycle and shared helpers. */
+
+#include "backend.h"
+#include "internal.h"
+
+#include <allocator_std.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+/* ------------------------------------------------------------------------ */
+/* Backends                                                                 */
+/* ------------------------------------------------------------------------ */
+
+/* Order of preference for PSTRHTTP_BACKEND_AUTO. FastCGI is never chosen
+   automatically: it only works behind a web server. */
+static const struct pstrhttp__backend *const auto_order[] = {
+#ifdef PSTRHTTP_HAS_MICROHTTPD
+    &pstrhttp__backend_microhttpd,
+#endif
+#ifdef PSTRHTTP_HAS_HTTP1
+    &pstrhttp__backend_http1,
+#endif
+#ifdef PSTRHTTP_HAS_LWS
+    &pstrhttp__backend_lws,
+#endif
+    NULL,
+};
+
+const struct pstrhttp__backend *pstrhttp__backend_find(
+    enum pstrhttp_backend id
+) {
+    switch (id) {
+    case PSTRHTTP_BACKEND_AUTO:
+        return auto_order[0];
+#ifdef PSTRHTTP_HAS_MICROHTTPD
+    case PSTRHTTP_BACKEND_MICROHTTPD:
+        return &pstrhttp__backend_microhttpd;
+#endif
+#ifdef PSTRHTTP_HAS_LWS
+    case PSTRHTTP_BACKEND_LWS:
+        return &pstrhttp__backend_lws;
+#endif
+#ifdef PSTRHTTP_HAS_FASTCGI
+    case PSTRHTTP_BACKEND_FASTCGI:
+        return &pstrhttp__backend_fastcgi;
+#endif
+#ifdef PSTRHTTP_HAS_HTTP1
+    case PSTRHTTP_BACKEND_HTTP1:
+        return &pstrhttp__backend_http1;
+#endif
+    default:
+        return NULL;
+    }
+}
+
+PSTR_API int pstrhttp_has_backend(enum pstrhttp_backend backend) {
+    return backend != PSTRHTTP_BACKEND_AUTO
+        && pstrhttp__backend_find(backend) != NULL;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Helpers                                                                  */
+/* ------------------------------------------------------------------------ */
+
+void *pstrhttp__alloc(pstrhttp_t *srv, size_t size) {
+    return zallocate(srv->allocator, size);
+}
+
+void pstrhttp__free(pstrhttp_t *srv, void *ptr, size_t size) {
+    if (ptr)
+        deallocate(srv->allocator, ptr, size);
+}
+
+static void vlog(pstrhttp_t *srv, int level, const char *format, va_list ap) {
+    char buffer[512];
+
+    if (!srv->opt.log)
+        return;
+
+    vsnprintf(buffer, sizeof(buffer), format, ap);
+    srv->opt.log(srv->opt.logUser, level, buffer);
+}
+
+void pstrhttp__log(pstrhttp_t *srv, int level, const char *format, ...) {
+    va_list ap;
+    va_start(ap, format);
+    vlog(srv, level, format, ap);
+    va_end(ap);
+}
+
+int pstrhttp__fail(pstrhttp_t *srv, int error, const char *format, ...) {
+    va_list ap;
+
+    if (srv->error)
+        return error;
+
+    srv->error = error;
+    va_start(ap, format);
+    vlog(srv, PSTRHTTP_LOG_ERROR, format, ap);
+    va_end(ap);
+    return error;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Lifecycle                                                                */
+/* ------------------------------------------------------------------------ */
+
+/* Picks the backend from the options. Returns NULL with `*error` set. */
+static const struct pstrhttp__backend *select_backend(
+    const struct pstrhttp_opt *opt, int *error
+) {
+    enum pstrhttp_backend id = opt->backend;
+    const struct pstrhttp__backend *backend;
+
+    if (opt->backendOptions) {
+        enum pstrhttp_backend wanted;
+        memcpy(&wanted, opt->backendOptions, sizeof(wanted));
+
+        if (wanted == PSTRHTTP_BACKEND_AUTO
+            || (id != PSTRHTTP_BACKEND_AUTO && id != wanted)) {
+            *error = EINVAL;
+            return NULL;
+        }
+        id = wanted;
+    }
+
+    backend = pstrhttp__backend_find(id);
+    if (!backend)
+        *error = ENOTSUP;
+
+    return backend;
+}
+
+static void destroy(pstrhttp_t *srv) { pstrhttp__free(srv, srv, sizeof(*srv)); }
+
+PSTR_API pstrhttp_t *pstrhttp_open(const struct pstrhttp_opt *options) {
+    const struct pstrhttp__backend *backend;
+    allocator_t *allocator;
+    pstrhttp_t *srv;
+    int error = 0;
+
+    if (!options || !options->init) {
+        errno = EINVAL;
+        return NULL;
+    }
+
+    backend = select_backend(options, &error);
+    if (!backend) {
+        errno = error;
+        return NULL;
+    }
+
+    allocator = options->allocator ? options->allocator : &standard_allocator;
+    srv = zallocate(allocator, sizeof(*srv));
+    if (!srv) {
+        errno = ENOMEM;
+        return NULL;
+    }
+
+    srv->opt = *options;
+    srv->allocator = allocator;
+    srv->backend = backend;
+    srv->state = PSTRHTTP__INIT;
+    srv->root.srv = srv;
+    srv->root.kind = PSTRHTTP__NODE_ROOT;
+
+    error = options->init(&srv->root, options->user);
+    if (error > 0)
+        pstrhttp__fail(
+            srv, error, "initialization callback failed: %s", strerror(error)
+        );
+    else if (error < 0)
+        pstrhttp__fail(
+            srv,
+            EINVAL,
+            "initialization callback returned %d, expected 0 or "
+            "a positive errno code",
+            error
+        );
+
+    /* TODO(M1): compile the router, hooks and values. */
+
+    if (!srv->error) {
+        error = backend->create(srv);
+        if (error)
+            pstrhttp__fail(
+                srv, error, "%s backend: %s", backend->name, strerror(error)
+            );
+    }
+
+    if (srv->error) {
+        error = srv->error;
+        destroy(srv);
+        errno = error;
+        return NULL;
+    }
+
+    srv->state = PSTRHTTP__READY;
+    return srv;
+}
+
+PSTR_API int pstrhttp_run(pstrhttp_t *srv) {
+    int error;
+
+    if (!srv || srv->state != PSTRHTTP__READY)
+        return EINVAL;
+
+    srv->state = PSTRHTTP__RUNNING;
+    error = srv->backend->run(srv);
+    srv->state = PSTRHTTP__STOPPED;
+    return error;
+}
+
+PSTR_API int pstrhttp_start(pstrhttp_t *srv) {
+    int error;
+
+    if (!srv || srv->state != PSTRHTTP__READY)
+        return EINVAL;
+
+    error = srv->backend->start(srv);
+    if (!error)
+        srv->state = PSTRHTTP__RUNNING;
+    return error;
+}
+
+PSTR_API void pstrhttp_stop(pstrhttp_t *srv, unsigned timeoutMs) {
+    /* TODO(M4): graceful shutdown with `timeoutMs`. */
+    (void)timeoutMs;
+
+    if (srv)
+        srv->backend->stop(srv);
+}
+
+PSTR_API void pstrhttp_close(pstrhttp_t *srv) {
+    if (!srv)
+        return;
+
+    if (srv->state == PSTRHTTP__RUNNING) {
+        srv->backend->stop(srv);
+        srv->backend->join(srv);
+    }
+
+    srv->backend->destroy(srv);
+    destroy(srv);
+}
+
+PSTR_API int pstrhttp_port(const pstrhttp_t *srv) {
+    return srv ? srv->backend->port(srv) : 0;
+}
+
+PSTR_API pstrhttp_node_t *pstrhttp_root(pstrhttp_t *srv) {
+    return srv ? &srv->root : NULL;
+}
