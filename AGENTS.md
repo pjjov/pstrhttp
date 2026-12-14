@@ -26,6 +26,9 @@ include/pstring/http/json.h     JSON helpers over pstring-serde (optional)
 src/internal.h                  private types shared by core and backends
 src/backend.h                   private backend vtable and backend -> core calls
 src/pstrhttp.c                  lifecycle, backend selection, log, sticky errors
+src/tree.c                      builders, keyed values, destructors
+src/path.c                      pattern checks, request path normalization
+src/router.c                    route compilation and matching
 src/backend_<name>.c            one file per backend (dispatch = in-process tests)
 src/backend_stub.c              placeholders until a backend is implemented
 src/json.c                      built only with the `json` option
@@ -51,7 +54,10 @@ start with `enum pstrhttp_backend backend;`, which `pstrhttp_open` checks.
 Tests that need a backend skip (`pf_test_skip`, exit 77) when it isn't
 built. Tests link `pstrhttp_internal_dep`, a static copy of the library's
 objects, so they can call `pstrhttp__*` functions; add new test files to
-`tests/meson.build` and their suite to `tests/main.c`.
+`tests/meson.build` and their suite to `tests/main.c`. Use `test_build`
+(tests/helpers.c) to build a server without a backend. Compare pointers
+with `PF_ASSERT_ALWAYS(a == b)` or `PF_ASSERT_ALWAYS_NULL`:
+`PF_ASSERT_ALWAYS_EQ` warns on `void *`.
 Run `clang-format -i` on touched C files; the style is in `.clang-format`.
 
 ## Conventions
