@@ -9,6 +9,9 @@
 
 static const pf_suite_t suites[] = {
     { "lifecycle", 1, lifecycle_tests },
+    { "path", 1, path_tests },
+    { "tree", 1, tree_tests },
+    { "router", 1, router_tests },
     { 0 },
 };
 

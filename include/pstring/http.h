@@ -288,11 +288,22 @@ PSTR_API pstrhttp_node_t *pstrhttp_root(pstrhttp_t *srv);
 /* ------------------------------------------------------------------------ */
 
 /*  Path syntax:
-    - `/users/:id` captures one segment as parameter `id`
-    - `/files/` `*path` captures the rest of the path as parameter `path`
-    Paths are matched after percent-decoding and removing `.` and `..`
-    segments. Static segments win over parameters. Conflicting routes
-    make initialization fail.
+    - Prefixes and paths are joined with `/`; leading, trailing and
+      repeated slashes don't matter (`"/api/"` + `"users"` = `/api/users`).
+    - `/users/:id` captures one segment as parameter `id`.
+    - `/files/` `*path` captures the rest of the path, possibly empty, as
+      parameter `path`. It is only allowed at the end of a route path.
+    - Patterns match decoded paths, so they can't contain `%`, `?`, `#`,
+      control characters, or `.` and `..` segments.
+    Static segments win over parameters, and parameters over `*` captures;
+    if the rest of the path doesn't match, the next option is tried.
+    Two routes that can match the same path with the same method make
+    initialization fail, as does a parameter name used twice in one path.
+
+    Request paths are percent-decoded, repeated slashes and `.` segments
+    are removed, `..` segments are resolved and the trailing slash is
+    dropped before matching. Paths with `..` above the root, invalid
+    escapes, encoded NUL or encoded `/` are rejected with 400.
 */
 
 /** Adds a group of routes under `prefix` (may be "" or NULL). */
@@ -396,9 +407,10 @@ typedef struct pstrhttp_key_t {
     storage const pstrhttp_key_t ident = { name }
 
 /** Attaches a value to a node and its descendants, replacing a value set
-    on the same node. `free` (may be NULL) is called on it by
-    `pstrhttp_close`. Values are shared by all threads, so they must be
-    thread-safe or read-only. Initialization only.
+    on the same node (whose `free` is called). `free` (may be NULL) is
+    called on it by `pstrhttp_close`, or right away if this call fails, so
+    ownership always passes to the server. Values are shared by all
+    threads, so they must be thread-safe or read-only. Initialization only.
 */
 PSTR_API int pstrhttp_set(
     pstrhttp_node_t *node,

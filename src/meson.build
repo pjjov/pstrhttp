@@ -4,7 +4,10 @@
 src = files(
     'backend_dispatch.c',
     'backend_stub.c',
+    'path.c',
     'pstrhttp.c',
+    'router.c',
+    'tree.c',
 )
 
 if microhttpd_dep.found()

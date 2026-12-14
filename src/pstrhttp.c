@@ -140,11 +140,69 @@ static const struct pstrhttp__backend *select_backend(
     return backend;
 }
 
-static void destroy(pstrhttp_t *srv) { pstrhttp__free(srv, srv, sizeof(*srv)); }
+int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
+    allocator_t *allocator;
+    pstrhttp_t *srv;
+    int error;
+
+    *out = NULL;
+    if (!opt || !opt->init)
+        return EINVAL;
+
+    allocator = opt->allocator ? opt->allocator : &standard_allocator;
+    srv = zallocate(allocator, sizeof(*srv));
+    if (!srv)
+        return ENOMEM;
+
+    srv->opt = *opt;
+    srv->allocator = allocator;
+    srv->state = PSTRHTTP__INIT;
+    arena_allocator_init(&srv->arena, allocator);
+    pstrhttp__tree_init(srv);
+
+    srv->nodes = vecnew(pstrhttp_node_t *, pstrhttp__arena(srv));
+    if (!srv->nodes) {
+        pstrhttp__destroy(srv);
+        return ENOMEM;
+    }
+
+    error = opt->init(&srv->root, opt->user);
+    if (error > 0)
+        pstrhttp__fail(
+            srv, error, "initialization callback failed: %s", strerror(error)
+        );
+    else if (error < 0)
+        pstrhttp__fail(
+            srv,
+            EINVAL,
+            "initialization callback returned %d, expected 0 or "
+            "a positive errno code",
+            error
+        );
+
+    pstrhttp__compile(srv);
+
+    if (srv->error) {
+        error = srv->error;
+        pstrhttp__destroy(srv);
+        return error;
+    }
+
+    srv->state = PSTRHTTP__READY;
+    *out = srv;
+    return 0;
+}
+
+void pstrhttp__destroy(pstrhttp_t *srv) {
+    allocator_t *allocator = srv->allocator;
+
+    pstrhttp__tree_free(srv);
+    arena_allocator_free(&srv->arena);
+    deallocate(allocator, srv, sizeof(*srv));
+}
 
 PSTR_API pstrhttp_t *pstrhttp_open(const struct pstrhttp_opt *options) {
     const struct pstrhttp__backend *backend;
-    allocator_t *allocator;
     pstrhttp_t *srv;
     int error = 0;
 
@@ -159,52 +217,27 @@ PSTR_API pstrhttp_t *pstrhttp_open(const struct pstrhttp_opt *options) {
         return NULL;
     }
 
-    allocator = options->allocator ? options->allocator : &standard_allocator;
-    srv = zallocate(allocator, sizeof(*srv));
-    if (!srv) {
-        errno = ENOMEM;
-        return NULL;
-    }
-
-    srv->opt = *options;
-    srv->allocator = allocator;
-    srv->backend = backend;
-    srv->state = PSTRHTTP__INIT;
-    srv->root.srv = srv;
-    srv->root.kind = PSTRHTTP__NODE_ROOT;
-
-    error = options->init(&srv->root, options->user);
-    if (error > 0)
-        pstrhttp__fail(
-            srv, error, "initialization callback failed: %s", strerror(error)
-        );
-    else if (error < 0)
-        pstrhttp__fail(
-            srv,
-            EINVAL,
-            "initialization callback returned %d, expected 0 or "
-            "a positive errno code",
-            error
-        );
-
-    /* TODO(M1): compile the router, hooks and values. */
-
-    if (!srv->error) {
-        error = backend->create(srv);
-        if (error)
-            pstrhttp__fail(
-                srv, error, "%s backend: %s", backend->name, strerror(error)
-            );
-    }
-
-    if (srv->error) {
-        error = srv->error;
-        destroy(srv);
+    error = pstrhttp__build(options, &srv);
+    if (error) {
         errno = error;
         return NULL;
     }
 
-    srv->state = PSTRHTTP__READY;
+    srv->backend = backend;
+    error = backend->create(srv);
+    if (error) {
+        pstrhttp__log(
+            srv,
+            PSTRHTTP_LOG_ERROR,
+            "%s backend: %s",
+            backend->name,
+            strerror(error)
+        );
+        pstrhttp__destroy(srv);
+        errno = error;
+        return NULL;
+    }
+
     return srv;
 }
 
@@ -250,7 +283,7 @@ PSTR_API void pstrhttp_close(pstrhttp_t *srv) {
     }
 
     srv->backend->destroy(srv);
-    destroy(srv);
+    pstrhttp__destroy(srv);
 }
 
 PSTR_API int pstrhttp_port(const pstrhttp_t *srv) {

@@ -6,7 +6,11 @@ header_args = serde_dep.found() ? ['-DPSTRHTTP_TEST_JSON'] : []
 tests = executable(
     'pstrhttp-tests',
     'main.c',
+    'helpers.c',
     'lifecycle.c',
+    'path.c',
+    'router.c',
+    'tree.c',
     dependencies: [pstrhttp_internal_dep],
 )
 
