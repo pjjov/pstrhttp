@@ -1,0 +1,107 @@
+# AGENTS.md
+
+Guidance for coding agents working on pstrhttp. Keep it current: when a
+convention or invariant changes, update this file in the same commit.
+
+## Project
+
+pstrhttp is a C11 HTTP server framework built on pstring, libiter,
+allocator_t and cpolyfill. The public API is a node tree (root, groups,
+routes) built once in an initialization callback, a request pipeline of
+BEFORE/handler/AFTER/ERROR steps, and pluggable backends (libmicrohttpd,
+FastCGI, libwebsockets, a built-in HTTP/1.1 server and an in-process test
+backend).
+
+The public header [include/pstring/http.h](include/pstring/http.h) is the
+specification. Its comments are the contract: when behaviour and header
+disagree, fix one of them and say which in the commit message.
+
+## Layout
+
+```
+include/pstring/http.h          public API (backend-agnostic)
+include/pstring/http/<name>.h   backend options and native handles
+                                (microhttpd, lws, fastcgi)
+include/pstring/http/json.h     JSON helpers over pstring-serde (optional)
+src/internal.h                  private types shared by core and backends
+src/backend.h                   private backend vtable and backend -> core calls
+src/pstrhttp.c                  lifecycle, backend selection, log, sticky errors
+src/backend_<name>.c            one file per backend (dispatch = in-process tests)
+src/backend_stub.c              placeholders until a backend is implemented
+src/json.c                      built only with the `json` option
+tests/main.c, tests/tests.h     test runner; one `<file>_tests[]` per suite
+tests/<area>.c                  unit tests, linked against private symbols
+tests/headers.{c,cpp}           public headers compile as C and C++
+subprojects/*.wrap              pinned dependency versions
+```
+
+## Build and test
+
+```sh
+meson setup build                     # once
+meson compile -C build
+meson test -C build --print-errorlogs
+meson setup build-asan -Db_sanitize=address,undefined   # memory checks
+meson setup build-tsan -Db_sanitize=thread               # threading checks
+```
+
+Backends and JSON are meson features (`-Dmicrohttpd=enabled`, `-Dlws=`,
+`-Dfastcgi=`, `-Dhttp1=disabled`, `-Djson=`). Backend options structs
+start with `enum pstrhttp_backend backend;`, which `pstrhttp_open` checks.
+Tests that need a backend skip (`pf_test_skip`, exit 77) when it isn't
+built. Tests link `pstrhttp_internal_dep`, a static copy of the library's
+objects, so they can call `pstrhttp__*` functions; add new test files to
+`tests/meson.build` and their suite to `tests/main.c`.
+Run `clang-format -i` on touched C files; the style is in `.clang-format`.
+
+## Conventions
+
+- C11 with GNU/Clang extensions allowed only through cpolyfill or libiter
+  macros. Use cpolyfill (`pf_*`) for threads, sockets, polling, time and
+  files, never POSIX or Win32 directly in core code.
+- Public names: `pstrhttp_*` functions, `PSTRHTTP_*` constants, camelCase
+  struct fields. Private cross-file names: `pstrhttp__*`. File-local: `static`.
+- Errors: functions return `0` or a positive errno code. Pointer-returning
+  functions return NULL and set errno. Handlers and hooks return
+  `enum pstrhttp_result` or a negative errno. Never `abort` or `longjmp`
+  across user code.
+- Builder functions record errors in the server (sticky error) and log a
+  message naming the call and path; they never crash on a NULL node.
+- Strings are `pstring_t`. Request data handed to users is a slice valid
+  until the end of the exchange; anything kept longer is copied.
+- Containers are libiter (`vec`, `dict`, `btree`, `list`, `channel`, `mpsc`,
+  `spsc`). No libiter type may appear in a public header.
+- Per-exchange memory comes from the context arena (`allocator_arena.h`).
+  The server allocator is only for objects that outlive an exchange.
+- Allocations go through allocator_t (`zallocate`, `deallocate` with the
+  size). A NULL `allocator_t *` is not usable: default to
+  `standard_allocator` from `<allocator_std.h>`.
+- Exported functions are marked `PSTR_API`; everything else is hidden.
+- Every source file starts with the project license block and SPDX lines,
+  copied from an existing file.
+
+## Invariants
+
+- The node tree, routing tables and keyed values are immutable after
+  `pstrhttp_open` returns. Request-time code reads them without locks.
+- A context is used by one thread at a time. Ownership moves between
+  threads only through `channel`/`mpsc` handoff, never by sharing.
+- `pstrhttp_resume`, `pstrhttp_stop`, `pstrhttp_stream_write` and
+  `pstrhttp_ws_send` are callable from any thread; everything else on a
+  context runs on the thread that currently owns it.
+- Core code never includes a backend library header. Backend-specific
+  code lives in `src/backend_<name>.c` and `include/pstring/http/<name>.h`.
+- Parsers (request line, headers, query, cookies, multipart, WebSocket
+  frames, paths) treat input as hostile: bounded, no recursion, and each
+  has a unit test for malformed input.
+
+## Git
+
+- Commit as you go: one logical change per commit, with the build and
+  tests passing.
+- Conventional Commits subject line only (`feat(router): add radix tree`,
+  `fix:`, `test:`, `build:`, `docs:`, `refactor:`, `chore:`). No body and
+  no `Co-Authored-By` or other trailers.
+
+- Don't commit `CLAUDE.md`; it holds local roadmap notes and is ignored.
+- Don't commit build directories or `compile_commands.json`.
