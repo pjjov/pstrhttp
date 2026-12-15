@@ -34,7 +34,8 @@ src/ctx.c                       context pool, exchange begin/body/done, values,
 src/request.c                   request accessors, query and cookie parsers
 src/response.c                  status, headers, body, redirects, cookies
 src/pipeline.c                  resumable pipeline, errors, suspend/resume
-src/backend/<name>.c            one file per backend (dispatch = in-process tests)
+src/backend/<name>.c            one file per backend (dispatch = in-process tests,
+                                microhttpd = libmicrohttpd >= 1.0)
 src/backend/stub.c              placeholders until a backend is implemented
 src/json.c                      built only with the `json` option
 tests/main.c, tests/tests.h     test runner; one `<file>_tests[]` per suite
@@ -57,8 +58,11 @@ Backends and JSON are meson features (`-Dmicrohttpd=enabled`, `-Dlws=`,
 `-Dfastcgi=`, `-Dhttp1=disabled`, `-Djson=`). Backend options structs
 start with `enum pstrhttp_backend backend;`, which `pstrhttp_open` checks.
 Tests that need a backend skip (`pf_test_skip`, exit 77) when it isn't
-built. Tests link `pstrhttp_internal_dep`, a static copy of the library's
-objects, so they can call `pstrhttp__*` functions; add new test files to
+built. Backend tests (`tests/microhttpd.c`) run a real server on
+127.0.0.1, port 0, against a minimal blocking cpolyfill socket client;
+they finish suspended exchanges from the test thread, so they stay
+deterministic. Tests link `pstrhttp_internal_dep`, a static copy of the
+library's objects, so they can call `pstrhttp__*` functions; add new test files to
 `tests/meson.build` and their suite to `tests/main.c`. Use `test_build`
 (tests/helpers.c) to build a server without a backend. Compare pointers
 with `PF_ASSERT_ALWAYS(a == b)` or `PF_ASSERT_ALWAYS_NULL`:

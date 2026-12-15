@@ -1,0 +1,787 @@
+/*  pstrhttp -- Pstring wrapper for HTTP servers
+
+    Copyright 2025-2026 Предраг Јовановић
+    SPDX-FileCopyrightText: 2025-2026 Предраг Јовановић
+    SPDX-License-Identifier: Apache-2.0
+*/
+
+/*  libmicrohttpd backend: a real server on 127.0.0.1, port 0, and a
+    minimal blocking HTTP client. Skipped when the backend isn't built. */
+
+#include "tests.h"
+
+#include <cpolyfill/atomic.h>
+#include <cpolyfill/socket.h>
+#include <cpolyfill/threads.h>
+#include <errno.h>
+#include <pstring/http.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef PSTRHTTP_HAS_MICROHTTPD
+    #include <microhttpd.h>
+    #include <pstring/http/microhttpd.h>
+#endif
+
+#define SKIP_UNLESS_BUILT()                                         \
+    do {                                                            \
+        if (!pstrhttp_has_backend(PSTRHTTP_BACKEND_MICROHTTPD))     \
+            return pf_test_skip("libmicrohttpd backend not built"); \
+    } while (0)
+
+/* ------------------------------------------------------------------------ */
+/* Client                                                                   */
+/* ------------------------------------------------------------------------ */
+
+struct client {
+    pf_socket_t s;
+    char buf[32768];
+    size_t len;
+};
+
+struct reply {
+    int status;
+    char head[4096];
+    char body[8192];
+    size_t bodyLength;
+};
+
+static int client_open(struct client *c, int port) {
+    char service[16];
+    int rc;
+
+    c->len = 0;
+    snprintf(service, sizeof(service), "%d", port);
+    rc = pf_tcp_connect(&c->s, "127.0.0.1", service, NULL);
+    if (!rc)
+        rc = pf_socket_set_recv_timeout(c->s, 5000);
+    return rc;
+}
+
+static void client_close(struct client *c) {
+    pf_socket_close(c->s);
+    c->s = PF_SOCKET_INVALID;
+}
+
+static int client_send(struct client *c, const char *data) {
+    size_t length = strlen(data);
+
+    while (length) {
+        pf_ssize_t n = pf_send(c->s, data, length, 0);
+        if (n <= 0)
+            return -1;
+        data += n;
+        length -= (size_t)n;
+    }
+    return 0;
+}
+
+/* Reads more bytes; 0 on end of stream, -1 on error or timeout. */
+static int client_fill(struct client *c) {
+    pf_ssize_t n;
+
+    if (c->len == sizeof(c->buf))
+        return -1;
+    n = pf_recv(c->s, c->buf + c->len, sizeof(c->buf) - c->len, 0);
+    if (n < 0)
+        return -1;
+    c->len += (size_t)n;
+    return n > 0;
+}
+
+/* Finds a header in a block of `Name: value\r\n` lines, ignoring case,
+   and copies its value to a static buffer. */
+static const char *find_header(const char *head, const char *name) {
+    static char value[512];
+    size_t length = strlen(name);
+    const char *line = head;
+
+    while (line && *line) {
+        const char *eol = strstr(line, "\r\n");
+        size_t i;
+
+        for (i = 0; i < length; i++) {
+            char a = line[i], b = name[i];
+            if (a >= 'A' && a <= 'Z')
+                a += 32;
+            if (b >= 'A' && b <= 'Z')
+                b += 32;
+            if (a != b)
+                break;
+        }
+
+        if (i == length && line[length] == ':') {
+            const char *v = line + length + 1;
+            size_t n;
+
+            while (*v == ' ')
+                v++;
+            n = eol ? (size_t)(eol - v) : strlen(v);
+            if (n >= sizeof(value))
+                n = sizeof(value) - 1;
+            memcpy(value, v, n);
+            value[n] = '\0';
+            return value;
+        }
+        line = eol ? eol + 2 : NULL;
+    }
+    return NULL;
+}
+
+/* Returns the end of the response head in the buffer, or NULL. */
+static const char *head_end(const struct client *c) {
+    for (size_t i = 0; i + 4 <= c->len; i++) {
+        if (memcmp(c->buf + i, "\r\n\r\n", 4) == 0)
+            return c->buf + i;
+    }
+    return NULL;
+}
+
+/* Reads one response. `head` is true for a HEAD request: no body. */
+static int client_read(struct client *c, struct reply *r, bool head) {
+    const char *end, *cl;
+    size_t headLength, bodyLength = 0;
+    bool untilClose = false;
+    int rc;
+
+    memset(r, 0, sizeof(*r));
+    while (!(end = head_end(c))) {
+        if (client_fill(c) <= 0)
+            return -1;
+    }
+
+    headLength = (size_t)(end - c->buf) + 4;
+    if (headLength >= sizeof(r->head)
+        || sscanf(c->buf, "HTTP/1.%*d %d", &r->status) != 1)
+        return -1;
+    memcpy(r->head, c->buf, headLength);
+    r->head[headLength] = '\0';
+
+    cl = find_header(strstr(r->head, "\r\n") + 2, "Content-Length");
+    if (head || r->status == 204 || r->status == 304)
+        bodyLength = 0;
+    else if (cl)
+        bodyLength = (size_t)strtoull(cl, NULL, 10);
+    else
+        untilClose = true;
+
+    for (;;) {
+        if (!untilClose && c->len - headLength >= bodyLength)
+            break;
+        rc = client_fill(c);
+        if (rc < 0)
+            return -1;
+        if (rc == 0) {
+            if (!untilClose)
+                return -1;
+            bodyLength = c->len - headLength;
+            break;
+        }
+    }
+
+    if (bodyLength >= sizeof(r->body))
+        return -1;
+    memcpy(r->body, c->buf + headLength, bodyLength);
+    r->body[bodyLength] = '\0';
+    r->bodyLength = bodyLength;
+
+    /* Keep what follows, for the next response on this connection. */
+    memmove(
+        c->buf,
+        c->buf + headLength + bodyLength,
+        c->len - headLength - bodyLength
+    );
+    c->len -= headLength + bodyLength;
+    return 0;
+}
+
+static const char *reply_header(const struct reply *r, const char *name) {
+    const char *first = strstr(r->head, "\r\n");
+    return first ? find_header(first + 2, name) : NULL;
+}
+
+/* One request on a new connection. */
+static int fetch(int port, const char *request, struct reply *r) {
+    struct client c;
+    int rc;
+
+    if (client_open(&c, port))
+        return -1;
+    rc = client_send(&c, request);
+    if (!rc)
+        rc = client_read(&c, r, strncmp(request, "HEAD ", 5) == 0);
+    client_close(&c);
+    return rc;
+}
+
+static void sleep_ms(long ms) {
+    pf_thrd_sleep(
+        &(struct timespec) { ms / 1000, (ms % 1000) * 1000000 }, NULL
+    );
+}
+
+/* ------------------------------------------------------------------------ */
+/* Server                                                                   */
+/* ------------------------------------------------------------------------ */
+
+/* The context of the last exchange that suspended, for the test thread
+   to finish. */
+static PF_ATOMIC(pstrhttp_ctx_t *) parked;
+
+static pstrhttp_ctx_t *wait_parked(void) {
+    for (int i = 0; i < 5000; i++) {
+        pstrhttp_ctx_t *ctx = PF_ATOMIC_EXCHANGE(&parked, NULL);
+        if (ctx)
+            return ctx;
+        sleep_ms(1);
+    }
+    return NULL;
+}
+
+static int hello(pstrhttp_ctx_t *ctx) {
+    return pstrhttp_send(ctx, 200, NULL, "hello", 5);
+}
+
+static int echo(pstrhttp_ctx_t *ctx) {
+    const pstring_t *body = pstrhttp_body(ctx);
+    return pstrhttp_send(ctx, 200, NULL, pstrbuf(body), pstrlen(body));
+}
+
+static int info(pstrhttp_ctx_t *ctx) {
+    const pstring_t *addr = pstrhttp_remote_addr(ctx);
+    const pstring_t *q = pstrhttp_query(ctx, "x", 0);
+    const pstring_t *h = pstrhttp_header(ctx, "x-test", 0);
+    char text[256];
+    int n;
+
+    n = snprintf(
+        text,
+        sizeof(text),
+        "%.*s|%.*s|%.*s|%s",
+        (int)pstrlen(addr),
+        pstrbuf(addr),
+        q ? (int)pstrlen(q) : 1,
+        q ? pstrbuf(q) : "-",
+        h ? (int)pstrlen(h) : 1,
+        h ? pstrbuf(h) : "-",
+        pstrhttp_is_secure(ctx) ? "tls" : "plain"
+    );
+    return pstrhttp_send(ctx, 200, NULL, text, (size_t)n);
+}
+
+static int slow(pstrhttp_ctx_t *ctx) {
+    int rc = pstrhttp_suspend(ctx);
+    PF_ATOMIC_STORE(&parked, ctx);
+    return rc;
+}
+
+static int hold(pstrhttp_ctx_t *ctx) {
+    int rc = pstrhttp_suspend(ctx);
+    PF_ATOMIC_STORE(&parked, ctx);
+    return rc;
+}
+
+static int native(pstrhttp_ctx_t *ctx) {
+#ifdef PSTRHTTP_HAS_MICROHTTPD
+    bool ok = pstrhttp_microhttpd_connection(ctx) != NULL
+        && pstrhttp_microhttpd_daemon(pstrhttp_server(ctx)) != NULL;
+    return pstrhttp_send(ctx, ok ? 200 : 500, NULL, NULL, 0);
+#else
+    return pstrhttp_send(ctx, 500, NULL, NULL, 0);
+#endif
+}
+
+static int init_app(pstrhttp_node_t *root, void *user) {
+    pstrhttp_node_t *small, *held;
+    (void)user;
+
+    pstrhttp_route(root, PSTRHTTP_GET, "/hello", hello);
+    pstrhttp_route(root, PSTRHTTP_POST, "/echo", echo);
+    pstrhttp_route(root, PSTRHTTP_GET, "/info", info);
+    pstrhttp_route(root, PSTRHTTP_GET, "/slow", slow);
+    pstrhttp_route(root, PSTRHTTP_GET, "/native", native);
+
+    small = pstrhttp_group(root, "/small");
+    pstrhttp_body_limit(small, 8);
+    pstrhttp_route(small, PSTRHTTP_POST, "/echo", echo);
+
+    held = pstrhttp_group(root, "/held");
+    pstrhttp_use(held, PSTRHTTP_PHASE_BEFORE, hold);
+    pstrhttp_route(held, PSTRHTTP_POST, "/echo", echo);
+    return 0;
+}
+
+static void base_options(struct pstrhttp_opt *opt) {
+    memset(opt, 0, sizeof(*opt));
+    opt->backend = PSTRHTTP_BACKEND_MICROHTTPD;
+    opt->address = "127.0.0.1";
+    opt->init = init_app;
+}
+
+/* Opens and starts the test app. Returns NULL on failure. */
+static pstrhttp_t *start_app(int *port) {
+    struct pstrhttp_opt opt;
+    pstrhttp_t *srv;
+
+    base_options(&opt);
+    srv = pstrhttp_open(&opt);
+    if (!srv)
+        return NULL;
+    if (pstrhttp_start(srv)) {
+        pstrhttp_close(srv);
+        return NULL;
+    }
+    *port = pstrhttp_port(srv);
+    return srv;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Tests                                                                    */
+/* ------------------------------------------------------------------------ */
+
+static int test_get(int seed, int i) {
+    struct reply r;
+    pstrhttp_t *srv;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+    PF_ASSERT_ALWAYS(port > 0);
+
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(port, "GET /hello HTTP/1.1\r\nHost: x\r\n\r\n", &r), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "hello");
+    PF_ASSERT_ALWAYS_STR_EQ(reply_header(&r, "Content-Length"), "5");
+    PF_ASSERT_ALWAYS_STR_EQ(
+        reply_header(&r, "Content-Type"), "text/plain; charset=utf-8"
+    );
+
+    /* The raw target reaches the core: decoded path and query. */
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(port, "GET /hel%6Co HTTP/1.1\r\nHost: x\r\n\r\n", &r), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(
+            port,
+            "GET /info?x=a%20b HTTP/1.1\r\nHost: x\r\nX-Test: yes\r\n\r\n",
+            &r
+        ),
+        0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "127.0.0.1|a b|yes|plain");
+
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(port, "GET /native HTTP/1.1\r\nHost: x\r\n\r\n", &r), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+
+    pstrhttp_close(srv);
+    return PF_TEST_PASS;
+}
+
+static int test_errors(int seed, int i) {
+    struct reply r;
+    pstrhttp_t *srv;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(port, "GET /nope HTTP/1.1\r\nHost: x\r\n\r\n", &r), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 404);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "Not Found");
+
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(
+            port,
+            "POST /hello HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nhi",
+            &r
+        ),
+        0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 405);
+    PF_ASSERT_ALWAYS_STR_EQ(reply_header(&r, "Allow"), "GET, HEAD");
+
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(port, "GET /a/%2F HTTP/1.1\r\nHost: x\r\n\r\n", &r), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 400);
+
+    pstrhttp_close(srv);
+    return PF_TEST_PASS;
+}
+
+static int test_bodies(int seed, int i) {
+    struct reply r;
+    pstrhttp_t *srv;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(
+            port,
+            "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 11\r\n\r\n"
+            "hello world",
+            &r
+        ),
+        0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "hello world");
+
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(
+            port,
+            "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n"
+            "\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n",
+            &r
+        ),
+        0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "hello world");
+
+    /* Empty chunked body. */
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(
+            port,
+            "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n"
+            "\r\n0\r\n\r\n",
+            &r
+        ),
+        0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS_EQ(r.bodyLength, 0);
+
+    /* Over the limit: announced, then found while reading. */
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(
+            port,
+            "POST /small/echo HTTP/1.1\r\nHost: x\r\nContent-Length: 11\r\n"
+            "\r\nhello world",
+            &r
+        ),
+        0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 413);
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(
+            port,
+            "POST /small/echo HTTP/1.1\r\nHost: x\r\n"
+            "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n"
+            "0\r\n\r\n",
+            &r
+        ),
+        0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 413);
+
+    pstrhttp_close(srv);
+    return PF_TEST_PASS;
+}
+
+static int test_keep_alive_and_head(int seed, int i) {
+    struct client c;
+    struct reply r;
+    pstrhttp_t *srv;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+    PF_ASSERT_ALWAYS_EQ(client_open(&c, port), 0);
+
+    /* HEAD announces the GET length without a body: the next response on
+       the connection parses only if nothing followed. */
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(&c, "HEAD /hello HTTP/1.1\r\nHost: x\r\n\r\n"), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, true), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS_STR_EQ(reply_header(&r, "Content-Length"), "5");
+
+    for (int k = 0; k < 3; k++) {
+        PF_ASSERT_ALWAYS_EQ(
+            client_send(&c, "GET /hello HTTP/1.1\r\nHost: x\r\n\r\n"), 0
+        );
+        PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+        PF_ASSERT_ALWAYS_EQ(r.status, 200);
+        PF_ASSERT_ALWAYS_STR_EQ(r.body, "hello");
+    }
+
+    client_close(&c);
+    pstrhttp_close(srv);
+    return PF_TEST_PASS;
+}
+
+static int test_suspend(int seed, int i) {
+    struct client c;
+    struct reply r;
+    pstrhttp_ctx_t *ctx;
+    pstrhttp_t *srv;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+
+    /* Suspended handler, finished from this thread. */
+    PF_ASSERT_ALWAYS_EQ(client_open(&c, port), 0);
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(&c, "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n"), 0
+    );
+    ctx = wait_parked();
+    PF_ASSERT_ALWAYS_NOT_NULL(ctx);
+
+    /* Other connections are served meanwhile. */
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(port, "GET /hello HTTP/1.1\r\nHost: x\r\n\r\n", &r), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+
+    pstrhttp_resume(ctx, pstrhttp_send(ctx, 202, NULL, "late", 4));
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 202);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "late");
+
+    /* Suspended BEFORE hook: the body is read after the resume. */
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(
+            &c,
+            "POST /held/echo HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n"
+            "\r\nbody"
+        ),
+        0
+    );
+    ctx = wait_parked();
+    PF_ASSERT_ALWAYS_NOT_NULL(ctx);
+    pstrhttp_resume(ctx, PSTRHTTP_NEXT);
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "body");
+
+    /* Resumed with an error. */
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(
+            &c,
+            "POST /held/echo HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n"
+            "\r\nbody"
+        ),
+        0
+    );
+    ctx = wait_parked();
+    PF_ASSERT_ALWAYS_NOT_NULL(ctx);
+    pstrhttp_resume(ctx, pstrhttp_throw(ctx, 403, "no"));
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 403);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "no");
+
+    client_close(&c);
+    pstrhttp_close(srv);
+    return PF_TEST_PASS;
+}
+
+struct closer {
+    pstrhttp_t *srv;
+    PF_ATOMIC(int) done;
+};
+
+static int close_thread(void *arg) {
+    struct closer *cl = arg;
+
+    pstrhttp_stop(cl->srv, 0);
+    pstrhttp_close(cl->srv);
+    PF_ATOMIC_STORE(&cl->done, 1);
+    return 0;
+}
+
+static int test_close_waits_for_parked(int seed, int i) {
+    struct closer cl = { 0 };
+    struct client c;
+    struct reply r;
+    pstrhttp_ctx_t *ctx;
+    pf_thrd_t thread;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    cl.srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(cl.srv);
+
+    PF_ASSERT_ALWAYS_EQ(client_open(&c, port), 0);
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(&c, "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n"), 0
+    );
+    ctx = wait_parked();
+    PF_ASSERT_ALWAYS_NOT_NULL(ctx);
+
+    PF_ASSERT_ALWAYS_EQ(
+        pf_thrd_create(&thread, close_thread, &cl), pf_thrd_success
+    );
+    sleep_ms(50);
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&cl.done), 0);
+
+    /* The parked exchange still completes, then the server is gone. */
+    pstrhttp_resume(ctx, pstrhttp_send(ctx, 200, NULL, "bye", 3));
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "bye");
+
+    pf_thrd_join(thread, NULL);
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&cl.done), 1);
+    client_close(&c);
+    return PF_TEST_PASS;
+}
+
+struct runner {
+    pstrhttp_t *srv;
+    int result;
+};
+
+static int run_thread(void *arg) {
+    struct runner *rn = arg;
+    rn->result = pstrhttp_run(rn->srv);
+    return 0;
+}
+
+static int test_run_stop(int seed, int i) {
+    struct pstrhttp_opt opt;
+    struct runner rn = { 0 };
+    struct reply r;
+    pf_thrd_t thread;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    base_options(&opt);
+
+    /* A stop before run makes run return at once. */
+    rn.srv = pstrhttp_open(&opt);
+    PF_ASSERT_ALWAYS_NOT_NULL(rn.srv);
+    pstrhttp_stop(rn.srv, 0);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_run(rn.srv), 0);
+    pstrhttp_close(rn.srv);
+
+    rn.srv = pstrhttp_open(&opt);
+    PF_ASSERT_ALWAYS_NOT_NULL(rn.srv);
+    port = pstrhttp_port(rn.srv);
+    rn.result = -1;
+    PF_ASSERT_ALWAYS_EQ(
+        pf_thrd_create(&thread, run_thread, &rn), pf_thrd_success
+    );
+
+    /* The socket is bound by open, so this works however run races. */
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(port, "GET /hello HTTP/1.1\r\nHost: x\r\n\r\n", &r), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+
+    pstrhttp_stop(rn.srv, 0);
+    pf_thrd_join(thread, NULL);
+    PF_ASSERT_ALWAYS_EQ(rn.result, 0);
+    pstrhttp_close(rn.srv);
+    return PF_TEST_PASS;
+}
+
+static int test_user_socket(int seed, int i) {
+    struct pstrhttp_opt opt;
+    pf_sockaddr_t addr;
+    struct reply r;
+    pf_socket_t s;
+    pstrhttp_t *srv;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    PF_ASSERT_ALWAYS_EQ(pf_tcp_listen(&s, "127.0.0.1", "0", 0), 0);
+    PF_ASSERT_ALWAYS_EQ(pf_getsockname(s, &addr), 0);
+
+    base_options(&opt);
+    opt.flags = PSTRHTTP_OPT_SOCKET;
+    opt.socket = (int)s;
+    srv = pstrhttp_open(&opt);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+    port = pstrhttp_port(srv);
+    PF_ASSERT_ALWAYS_EQ(port, pf_sockaddr_port(&addr));
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_start(srv), 0);
+
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(port, "GET /hello HTTP/1.1\r\nHost: x\r\n\r\n", &r), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    pstrhttp_close(srv);
+
+    /* The socket is still the caller's. */
+    PF_ASSERT_ALWAYS_EQ(pf_getsockname(s, &addr), 0);
+    PF_ASSERT_ALWAYS_EQ(pf_socket_close(s), 0);
+    return PF_TEST_PASS;
+}
+
+static int test_options(int seed, int i) {
+    struct pstrhttp_opt opt;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+#ifdef PSTRHTTP_HAS_MICROHTTPD
+    {
+        struct pstrhttp_microhttpd_opt mopt = {
+            .backend = PSTRHTTP_BACKEND_MICROHTTPD,
+            .flags = MHD_USE_THREAD_PER_CONNECTION,
+        };
+
+        base_options(&opt);
+        opt.backendOptions = &mopt;
+        errno = 0;
+        PF_ASSERT_ALWAYS_NULL(pstrhttp_open(&opt));
+        PF_ASSERT_ALWAYS_EQ(errno, EINVAL);
+    }
+
+    base_options(&opt);
+    opt.tls.certFile = "/nonexistent/cert.pem";
+    opt.tls.keyFile = "/nonexistent/key.pem";
+    errno = 0;
+    PF_ASSERT_ALWAYS_NULL(pstrhttp_open(&opt));
+    if (MHD_is_feature_supported(MHD_FEATURE_TLS) == MHD_YES)
+        PF_ASSERT_ALWAYS_EQ(errno, ENOENT);
+    else
+        PF_ASSERT_ALWAYS_EQ(errno, ENOTSUP);
+#endif
+
+    base_options(&opt);
+    opt.port = 70000;
+    errno = 0;
+    PF_ASSERT_ALWAYS_NULL(pstrhttp_open(&opt));
+    PF_ASSERT_ALWAYS_EQ(errno, EINVAL);
+    return PF_TEST_PASS;
+}
+
+const pf_test_t microhttpd_tests[] = {
+    { test_get, "get" },
+    { test_errors, "errors" },
+    { test_bodies, "bodies" },
+    { test_keep_alive_and_head, "keep_alive_and_head" },
+    { test_suspend, "suspend" },
+    { test_close_waits_for_parked, "close_waits_for_parked" },
+    { test_run_stop, "run_stop" },
+    { test_user_socket, "user_socket" },
+    { test_options, "options" },
+    { 0 },
+};
