@@ -37,7 +37,7 @@ serde_dep = dependency(
 # Backends
 microhttpd_dep = dependency(
     'libmicrohttpd',
-    version: '>= 0.9.71',
+    version: '>= 1.0.0',
     required: get_option('microhttpd'),
 )
 

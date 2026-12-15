@@ -226,7 +226,9 @@ struct pstrhttp_opt {
 
     const char *address; /** Address to bind, NULL for all interfaces */
     int port;            /** Port to bind, 0 for an ephemeral port */
-    int socket; /** Listening socket, used with `PSTRHTTP_OPT_SOCKET` */
+    /** Listening socket, used with `PSTRHTTP_OPT_SOCKET`. It stays the
+        caller's: `pstrhttp_close` doesn't close it. */
+    int socket;
 
     /** Threads doing network I/O. 0 lets the backend decide. */
     unsigned ioThreads;
