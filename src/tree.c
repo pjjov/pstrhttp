@@ -142,8 +142,7 @@ static int lazy_vecs(pstrhttp_node_t *node) {
             && !(node->hooks[i] = vecnew(pstrhttp__hook, arena)))
             return ENOMEM;
     }
-    if (!node->values
-        && !(node->values = vecnew(struct pstrhttp__value, arena)))
+    if (!node->values && !(node->values = vecnew(pstrhttp__value, arena)))
         return ENOMEM;
     if (!node->required && !(node->required = vecnew(pstrhttp__key, arena)))
         return ENOMEM;
@@ -454,7 +453,7 @@ PSTR_API int pstrhttp_set(
     pstrhttp_free_fn *free
 ) {
     pstrhttp_t *srv = usable(node, "pstrhttp_set");
-    struct pstrhttp__value entry = { key, value, free };
+    pstrhttp__value entry = { key, value, free };
 
     if (!srv) {
         /* Ownership passes to the server even when the call fails. */

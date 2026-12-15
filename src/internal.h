@@ -33,11 +33,11 @@ typedef pstrhttp_fn *pstrhttp__hook;
 typedef const pstrhttp_key_t *pstrhttp__key;
 
 /** A value attached to a node with `pstrhttp_set`. */
-struct pstrhttp__value {
+typedef struct pstrhttp__value {
     pstrhttp__key key;
     void *value;
     pstrhttp_free_fn *free;
-};
+} pstrhttp__value;
 
 /** Kinds of tree nodes. */
 enum pstrhttp__node_kind {
@@ -65,7 +65,7 @@ struct pstrhttp_node_t {
     pstring_t name;   /** Empty if unnamed, a slice in the arena */
 
     vec(pstrhttp__hook) hooks[3]; /** Indexed by `pstrhttp_phase` */
-    vec(struct pstrhttp__value) values;
+    vec(pstrhttp__value) values;
     vec(pstrhttp__key) required;
 
     /** Body limit for this node and its descendants, if `hasBodyLimit`. */
