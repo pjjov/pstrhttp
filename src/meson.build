@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 src = files(
-    'backend_dispatch.c',
-    'backend_stub.c',
+    'backend/dispatch.c',
+    'backend/stub.c',
     'path.c',
     'pstrhttp.c',
     'router.c',
@@ -11,19 +11,19 @@ src = files(
 )
 
 if microhttpd_dep.found()
-    src += files('backend_microhttpd.c')
+    src += files('backend/microhttpd.c')
 endif
 
 if lws_dep.found()
-    src += files('backend_lws.c')
+    src += files('backend/lws.c')
 endif
 
 if fastcgi_dep.found()
-    src += files('backend_fastcgi.c')
+    src += files('backend/fastcgi.c')
 endif
 
 if http1_enabled
-    src += files('backend_http1.c')
+    src += files('backend/http1.c')
 endif
 
 lib_deps = core_deps + backend_deps
@@ -48,7 +48,7 @@ lib = library(
     src,
     c_args: lib_args,
     gnu_symbol_visibility: 'hidden',
-    include_directories: inc,
+    include_directories: [inc, include_directories('.')],
     dependencies: lib_deps,
     version: meson.project_version(),
     soversion: soversion,

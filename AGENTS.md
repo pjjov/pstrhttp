@@ -29,8 +29,8 @@ src/pstrhttp.c                  lifecycle, backend selection, log, sticky errors
 src/tree.c                      builders, keyed values, destructors
 src/path.c                      pattern checks, request path normalization
 src/router.c                    route compilation and matching
-src/backend_<name>.c            one file per backend (dispatch = in-process tests)
-src/backend_stub.c              placeholders until a backend is implemented
+src/backend/<name>.c            one file per backend (dispatch = in-process tests)
+src/backend/stub.c              placeholders until a backend is implemented
 src/json.c                      built only with the `json` option
 tests/main.c, tests/tests.h     test runner; one `<file>_tests[]` per suite
 tests/<area>.c                  unit tests, linked against private symbols
@@ -96,7 +96,7 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
   `pstrhttp_ws_send` are callable from any thread; everything else on a
   context runs on the thread that currently owns it.
 - Core code never includes a backend library header. Backend-specific
-  code lives in `src/backend_<name>.c` and `include/pstring/http/<name>.h`.
+  code lives in `src/backend/<name>.c` and `include/pstring/http/<name>.h`.
 - Parsers (request line, headers, query, cookies, multipart, WebSocket
   frames, paths) treat input as hostile: bounded, no recursion, and each
   has a unit test for malformed input.
