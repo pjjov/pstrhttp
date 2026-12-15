@@ -3,8 +3,16 @@
 
 header_args = serde_dep.found() ? ['-DPSTRHTTP_TEST_JSON'] : []
 
+unit_sources = []
+unit_args = []
+if serde_dep.found()
+    unit_sources += 'json.c'
+    unit_args += '-DPSTRHTTP_TEST_JSON'
+endif
+
 tests = executable(
     'pstrhttp-tests',
+    unit_sources,
     'main.c',
     'helpers.c',
     'lifecycle.c',
@@ -14,6 +22,7 @@ tests = executable(
     'response.c',
     'router.c',
     'tree.c',
+    c_args: unit_args,
     dependencies: [pstrhttp_internal_dep],
 )
 
