@@ -135,8 +135,17 @@ static const struct pstrhttp__backend *select_backend(
     }
 
     backend = pstrhttp__backend_find(id);
-    if (!backend)
+    if (!backend) {
         *error = ENOTSUP;
+        return NULL;
+    }
+
+    if ((opt->tls.certFile && !(backend->caps & PSTRHTTP__CAP_TLS))
+        || ((opt->flags & PSTRHTTP_OPT_SOCKET)
+            && !(backend->caps & PSTRHTTP__CAP_SOCKET))) {
+        *error = ENOTSUP;
+        return NULL;
+    }
 
     return backend;
 }
