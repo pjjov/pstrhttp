@@ -29,6 +29,11 @@ src/pstrhttp.c                  lifecycle, backend selection, log, sticky errors
 src/tree.c                      builders, keyed values, destructors
 src/path.c                      pattern checks, request path normalization
 src/router.c                    route compilation and matching
+src/ctx.c                       context pool, exchange begin/body/done, values,
+                                request IDs, per-request log
+src/request.c                   request accessors, query and cookie parsers
+src/response.c                  status, headers, body, redirects, cookies
+src/pipeline.c                  resumable pipeline, errors, suspend/resume
 src/backend/<name>.c            one file per backend (dispatch = in-process tests)
 src/backend/stub.c              placeholders until a backend is implemented
 src/json.c                      built only with the `json` option
@@ -77,8 +82,10 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
   until the end of the exchange; anything kept longer is copied.
 - Containers are libiter (`vec`, `dict`, `btree`, `list`, `channel`, `mpsc`,
   `spsc`). No libiter type may appear in a public header.
-- Per-exchange memory comes from the context arena (`allocator_arena.h`).
-  The server allocator is only for objects that outlive an exchange.
+- Per-exchange memory comes from the context arena (`allocator_arena.h`,
+  behind `allocator_aligned.h` because pstring asks for 32-byte alignment):
+  use `pstrhttp__ctx_arena(ctx)`, never `&ctx->arena.alloc`. The server
+  allocator is only for objects that outlive an exchange.
 - Allocations go through allocator_t (`zallocate`, `deallocate` with the
   size). A NULL `allocator_t *` is not usable: default to
   `standard_allocator` from `<allocator_std.h>`.
@@ -92,6 +99,10 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
   `pstrhttp_open` returns. Request-time code reads them without locks.
 - A context is used by one thread at a time. Ownership moves between
   threads only through `channel`/`mpsc` handoff, never by sharing.
+- The backend <-> core exchange contract (begin, run, body, done) is
+  described at the end of `src/backend.h`; `ctx->backend` is the backend
+  that owns the connection, which may differ from `srv->backend`
+  (`pstrhttp_dispatch` works on any server).
 - `pstrhttp_resume`, `pstrhttp_stop`, `pstrhttp_stream_write` and
   `pstrhttp_ws_send` are callable from any thread; everything else on a
   context runs on the thread that currently owns it.

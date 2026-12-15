@@ -32,9 +32,16 @@
         3. the route handler
         4. AFTER hooks, from the route up to the root
     If a step fails, ERROR hooks run from the failing node up to the root,
-    then the AFTER hooks run. Hooks on the root also run for requests that
-    match no route (`pstrhttp_route_of` returns NULL), so CORS preflights,
-    logging and custom 404 pages work.
+    then the AFTER hooks run. ERROR and AFTER hooks only run on the nodes
+    whose BEFORE hooks ran: when a BEFORE hook of a group fails or returns
+    `PSTRHTTP_END`, the hooks of the nodes below it are skipped. If an
+    AFTER hook fails, ERROR hooks run from its node up, then the remaining
+    AFTER hooks; a second failure is rendered without ERROR hooks.
+    Hooks on the root also run for requests that match no route
+    (`pstrhttp_route_of` returns NULL), so CORS preflights, logging and
+    custom 404 pages work. Unmatched requests fail with 404, or 405 with
+    an `Allow` header, and invalid ones with 400, after the root's BEFORE
+    hooks.
 
     Unless stated otherwise, functions return `0` on success or a positive
     errno code on failure, and strings returned by accessors are slices
@@ -455,8 +462,9 @@ PSTR_API const char *pstrhttp_route_name(pstrhttp_ctx_t *ctx);
 /** Returns an arena allocator that is cleared after the exchange. */
 PSTR_API allocator_t *pstrhttp_arena(pstrhttp_ctx_t *ctx);
 
-/** Returns a unique ID of the exchange. A valid `X-Request-Id` header is
-    used when present.
+/** Returns a unique ID of the exchange. An `X-Request-Id` header of up
+    to 64 characters from `[A-Za-z0-9._:-]` is used when present, otherwise
+    16 hex digits are generated.
 */
 PSTR_API const pstring_t *pstrhttp_request_id(pstrhttp_ctx_t *ctx);
 
@@ -490,7 +498,8 @@ PSTR_API int pstrhttp_is_secure(pstrhttp_ctx_t *ctx);
 /** Returns a path parameter, or NULL. */
 PSTR_API const pstring_t *pstrhttp_param(pstrhttp_ctx_t *ctx, const char *name);
 
-/** Parses a path parameter as an integer.
+/** Parses a path parameter as a decimal integer. `out` is only written
+    on success.
     Errors: ENOENT (missing), EINVAL (not an integer), ERANGE.
 */
 PSTR_API int pstrhttp_param_int(
@@ -547,7 +556,9 @@ PSTR_API void pstrhttp_status(pstrhttp_ctx_t *ctx, int status);
 PSTR_API int pstrhttp_get_status(pstrhttp_ctx_t *ctx);
 
 /** Sets a response header, replacing previous values.
-    Names and values containing CR, LF or NUL are rejected (EINVAL).
+    Names must be tokens; values with control characters other than tab
+    (CR, LF and NUL among them) are rejected (EINVAL). So are
+    `Content-Length` and `Transfer-Encoding`, which the server sets.
 */
 PSTR_API int pstrhttp_set_header(
     pstrhttp_ctx_t *ctx, const char *name, const char *value
@@ -823,8 +834,12 @@ struct pstrhttp_response {
 };
 
 /** Runs a request through the whole pipeline without a network, waiting
-    for deferred and streamed responses. The server must be open, but
-    doesn't need to be running. Free `out` with `pstrhttp_response_free`.
+    for deferred and streamed responses (forever, if a suspended exchange
+    is never resumed). The server must be open, but doesn't need to be
+    running. `Content-Length` is added when there is a body and neither it
+    nor `Transfer-Encoding` is given. `out->headers` holds the response
+    headers and `Content-Length`; HEAD responses have no body. Free `out`
+    with `pstrhttp_response_free`.
 */
 PSTR_API int pstrhttp_dispatch(
     pstrhttp_t *srv,

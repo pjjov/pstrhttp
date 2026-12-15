@@ -4,8 +4,12 @@
 src = files(
     'backend/dispatch.c',
     'backend/stub.c',
+    'ctx.c',
     'path.c',
+    'pipeline.c',
     'pstrhttp.c',
+    'request.c',
+    'response.c',
     'router.c',
     'tree.c',
 )

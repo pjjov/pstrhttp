@@ -77,6 +77,22 @@ static const pstrhttp_node_t **chain_of(
     return chain;
 }
 
+static int append_hooks(
+    vec(pstrhttp__hook) dst,
+    vec(size_t) depths,
+    vec(pstrhttp__hook) src,
+    size_t depth
+) {
+    if (!src)
+        return 0;
+
+    for (size_t i = 0; i < veclen(src); i++) {
+        if (vecpush1(depths, depth))
+            return ENOMEM;
+    }
+    return vecappend(dst, src) ? ENOMEM : 0;
+}
+
 static int flatten(
     pstrhttp_t *srv,
     struct pstrhttp__route *route,
@@ -92,8 +108,12 @@ static int flatten(
         pstrhttp__key, void *, iter_hash_ptr, iter_eq_ptr, arena
     );
     route->params = vecnew(pstring_t, arena);
+    route->beforeDepth = vecnew(size_t, arena);
+    route->afterDepth = vecnew(size_t, arena);
+    route->errorDepth = vecnew(size_t, arena);
     if (!route->before || !route->after || !route->error || !route->values
-        || !route->params)
+        || !route->params || !route->beforeDepth || !route->afterDepth
+        || !route->errorDepth)
         return ENOMEM;
 
     route->bodyLimit = srv->opt.limits.maxBody ? srv->opt.limits.maxBody
@@ -105,8 +125,12 @@ static int flatten(
         if (n->hasBodyLimit)
             route->bodyLimit = n->bodyLimit;
 
-        if (n->hooks[PSTRHTTP_PHASE_BEFORE]
-            && vecappend(route->before, n->hooks[PSTRHTTP_PHASE_BEFORE]))
+        if (append_hooks(
+                route->before,
+                route->beforeDepth,
+                n->hooks[PSTRHTTP_PHASE_BEFORE],
+                i
+            ))
             return ENOMEM;
 
         if (n->values) {
@@ -122,11 +146,18 @@ static int flatten(
     for (size_t i = depth; i-- > 0;) {
         const pstrhttp_node_t *n = chain[i];
 
-        if (n->hooks[PSTRHTTP_PHASE_AFTER]
-            && vecappend(route->after, n->hooks[PSTRHTTP_PHASE_AFTER]))
-            return ENOMEM;
-        if (n->hooks[PSTRHTTP_PHASE_ERROR]
-            && vecappend(route->error, n->hooks[PSTRHTTP_PHASE_ERROR]))
+        if (append_hooks(
+                route->after,
+                route->afterDepth,
+                n->hooks[PSTRHTTP_PHASE_AFTER],
+                i
+            )
+            || append_hooks(
+                route->error,
+                route->errorDepth,
+                n->hooks[PSTRHTTP_PHASE_ERROR],
+                i
+            ))
             return ENOMEM;
     }
 

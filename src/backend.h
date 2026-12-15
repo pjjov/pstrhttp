@@ -62,13 +62,20 @@ struct pstrhttp__backend {
     /** Returns the bound port. */
     int (*port)(const pstrhttp_t *srv);
 
-    /** Sends the response of `ctx`: status, headers and the body kind the
-        context holds (buffer, file descriptor or stream). The backend calls
-        `pstrhttp__exchange_done` once the response is written. */
+    /** Sends the response of `ctx`: `ctx->status`, `ctx->resHeaders` and
+        the body the context holds (`ctx->resBody` for now; file
+        descriptors and streams come later). The backend adds the framing
+        headers (`Content-Length` or chunked encoding) and leaves the body
+        out when `pstrhttp__response_has_body` is false. Once the response
+        is written, or failed, it calls `pstrhttp__exchange_done`. Called
+        by the core on the thread running the pipeline. */
     int (*send)(pstrhttp_ctx_t *ctx);
 
-    /** Parks the connection of a suspended context so the I/O thread can
-        serve others, and unparks it to continue the pipeline. */
+    /** `park` is called on the pipeline thread when a step suspended:
+        the connection must stop being served until `unpark`. `unpark` is
+        callable from any thread, also before `park` has returned on the
+        pipeline thread; the backend hands the context back to the thread
+        that owns the connection, which calls `pstrhttp__exchange_run`. */
     int (*park)(pstrhttp_ctx_t *ctx);
     void (*unpark)(pstrhttp_ctx_t *ctx);
 
@@ -120,21 +127,58 @@ const struct pstrhttp__backend *pstrhttp__backend_find(
     enum pstrhttp_backend id
 );
 
-/* Backend -> core. */
+/* Backend -> core.
+
+   An exchange goes:
+
+       ctx = pstrhttp__exchange_begin(srv, backend, conn, &req);
+       if (pstrhttp__exchange_run(ctx) == PSTRHTTP__RUN_BODY) {
+           while (data arrives)
+               if (pstrhttp__exchange_body(ctx, data, length)) break;
+           pstrhttp__exchange_body(ctx, NULL, 0);   (unless it broke)
+           pstrhttp__exchange_run(ctx);
+       }
+       ... backend->send(ctx) is called from inside exchange_run ...
+       pstrhttp__exchange_done(ctx);                 (after sending)
+
+   A suspended exchange returns from `exchange_run` after `park`; the
+   backend calls `exchange_run` again after `unpark`. A body that was
+   never asked for (`ctx->input` is not READING or DONE when the response
+   is sent) must be discarded by the backend, or the connection closed. */
+
+/** Values returned by `pstrhttp__exchange_run`. */
+enum pstrhttp__run {
+    PSTRHTTP__RUN_OK = 0, /** The response was sent, or the step parked */
+    PSTRHTTP__RUN_BODY,   /** Feed the body, then call `exchange_run` */
+};
 
 /** Starts an exchange: the request line and headers are complete.
-    Returns a context owned by the calling thread, or NULL with errno set
-    (the backend then answers 500 or 503 itself). */
+    Copies the request into a context, routes it and returns the context,
+    owned by the calling thread. Nothing runs until `exchange_run`.
+    Returns NULL with errno set (ENOMEM); the backend answers 500 or 503
+    itself. */
 pstrhttp_ctx_t *pstrhttp__exchange_begin(
-    pstrhttp_t *srv, void *conn, const struct pstrhttp__request *req
+    pstrhttp_t *srv,
+    const struct pstrhttp__backend *backend,
+    void *conn,
+    const struct pstrhttp__request *req
 );
 
-/** Passes a chunk of the request body; `length == 0` ends it. */
+/** Runs the pipeline from where it stopped, until the response is sent,
+    a step suspends or the body is needed. Returns `pstrhttp__run`. */
+int pstrhttp__exchange_run(pstrhttp_ctx_t *ctx);
+
+/** Passes a chunk of the request body; `length == 0` ends it. Only after
+    `exchange_run` returned `PSTRHTTP__RUN_BODY`. Never runs hooks.
+    Returns 0, or an errno code (EMSGSIZE over the limit, or the error of
+    a body callback) when the core stops reading: the exchange failed,
+    the backend discards the rest of the body and calls `exchange_run`. */
 int pstrhttp__exchange_body(
     pstrhttp_ctx_t *ctx, const char *data, size_t length
 );
 
-/** The client disconnected before the response was sent. */
+/** The client disconnected. `pstrhttp_aborted` reports it from now on;
+    the exchange still ends with `exchange_done`. Any thread. */
 void pstrhttp__exchange_aborted(pstrhttp_ctx_t *ctx);
 
 /** The response was written (or failed); `ctx` returns to the pool. */

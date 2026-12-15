@@ -11,6 +11,7 @@
 #include "internal.h"
 
 #include <allocator_std.h>
+#include <cpolyfill/random.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -154,8 +155,14 @@ int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
     if (!srv)
         return ENOMEM;
 
+    if (pf_mtx_init(&srv->poolLock, pf_mtx_plain) != pf_thrd_success) {
+        deallocate(allocator, srv, sizeof(*srv));
+        return ENOMEM;
+    }
+
     srv->opt = *opt;
     srv->allocator = allocator;
+    srv->idBase = pf_random_u64();
     srv->state = PSTRHTTP__INIT;
     arena_allocator_init(&srv->arena, allocator);
     pstrhttp__tree_init(srv);
@@ -196,6 +203,8 @@ int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
 void pstrhttp__destroy(pstrhttp_t *srv) {
     allocator_t *allocator = srv->allocator;
 
+    pstrhttp__pool_free(srv);
+    pf_mtx_destroy(&srv->poolLock);
     pstrhttp__tree_free(srv);
     arena_allocator_free(&srv->arena);
     deallocate(allocator, srv, sizeof(*srv));

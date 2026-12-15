@@ -1,0 +1,460 @@
+/*  pstrhttp -- Pstring wrapper for HTTP servers
+
+    Copyright 2025-2026 Предраг Јовановић
+    SPDX-FileCopyrightText: 2025-2026 Предраг Јовановић
+    SPDX-License-Identifier: Apache-2.0
+*/
+
+/*  The request pipeline, a state machine that can stop at any step and
+    continue later, on another call of `pstrhttp__exchange_run`:
+
+        BEFORE -> BODY -> HANDLER -> AFTER -> SEND
+                     \       \        ^
+                      `-------`-> ERROR
+
+    A step that fails (BEFORE, BODY, HANDLER or an AFTER hook) moves to
+    ERROR, which then continues with AFTER. `ctx->index` is the next hook
+    of the current stage, and `ctx->depthLimit` keeps ERROR and AFTER to
+    the nodes whose BEFORE hooks ran.
+
+    Suspension: `pstrhttp_suspend` sets `ctx->suspend` to SET. When the
+    step returns, the backend parks the connection and SET becomes PARKED.
+    `pstrhttp_resume` stores the result and moves SET or PARKED to
+    RESUMED; from PARKED it also unparks. If it wins the race against
+    parking, the pipeline unparks itself. Either way the backend calls
+    `exchange_run` again, which applies the stored result.
+*/
+
+#include "backend.h"
+#include "internal.h"
+
+#include <errno.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+/* ------------------------------------------------------------------------ */
+/* Errors                                                                   */
+/* ------------------------------------------------------------------------ */
+
+static void fail(pstrhttp_ctx_t *ctx, int status, int errnum) {
+    ctx->failed = true;
+    ctx->errStatus = status;
+    ctx->errnum = errnum;
+    ctx->hasMessage = false;
+    ctx->errMessage = (pstring_t) { 0 };
+}
+
+void pstrhttp__fail_errno(pstrhttp_ctx_t *ctx, int errnum) {
+    fail(ctx, 500, errnum);
+}
+
+static void vthrow(
+    pstrhttp_ctx_t *ctx, int status, const char *fmt, va_list ap
+) {
+    va_list copy;
+    char *buf;
+    int n;
+
+    fail(ctx, status >= 400 && status <= 599 ? status : 500, 0);
+    if (!fmt)
+        return;
+
+    va_copy(copy, ap);
+    n = vsnprintf(NULL, 0, fmt, copy);
+    va_end(copy);
+    if (n < 0)
+        return;
+
+    /* Without memory the reason phrase is sent instead. */
+    buf = allocate(pstrhttp__ctx_arena(ctx), (size_t)n + 1);
+    if (!buf)
+        return;
+
+    vsnprintf(buf, (size_t)n + 1, fmt, ap);
+    pstrwrapb(&ctx->errMessage, buf, (size_t)n, (size_t)n);
+    ctx->hasMessage = true;
+}
+
+static void throwf(pstrhttp_ctx_t *ctx, int status, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vthrow(ctx, status, fmt, ap);
+    va_end(ap);
+}
+
+PSTR_API int pstrhttp_throw(
+    pstrhttp_ctx_t *ctx, int status, const char *format, ...
+) {
+    va_list ap;
+
+    if (!ctx)
+        return PSTRHTTP_ERROR;
+
+    va_start(ap, format);
+    vthrow(ctx, status, format, ap);
+    va_end(ap);
+    return PSTRHTTP_ERROR;
+}
+
+PSTR_API int pstrhttp_error(
+    pstrhttp_ctx_t *ctx, const pstring_t **message, int *errnum
+) {
+    if (message)
+        *message = ctx && ctx->failed && ctx->hasMessage ? &ctx->errMessage
+                                                         : NULL;
+    if (errnum)
+        *errnum = ctx && ctx->failed ? ctx->errnum : 0;
+
+    return ctx && ctx->failed ? ctx->errStatus : 0;
+}
+
+void pstrhttp__render_error(pstrhttp_ctx_t *ctx) {
+    const char *text = pstrhttp__reason(ctx->errStatus);
+    size_t length = strlen(text);
+
+    if (ctx->hasMessage) {
+        text = pstrbuf(&ctx->errMessage);
+        length = pstrlen(&ctx->errMessage);
+    }
+
+    if (pstrhttp_send(ctx, ctx->errStatus, NULL, text, length) < 0) {
+        /* Out of memory: at least the status is right. */
+        ctx->status = ctx->errStatus;
+        pstrcut(&ctx->resBody, 0, 0);
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* Suspension                                                               */
+/* ------------------------------------------------------------------------ */
+
+PSTR_API int pstrhttp_suspend(pstrhttp_ctx_t *ctx) {
+    if (ctx)
+        PF_ATOMIC_STORE(&ctx->suspend, PSTRHTTP__SUSP_SET);
+    return PSTRHTTP_PENDING;
+}
+
+PSTR_API void pstrhttp_resume(pstrhttp_ctx_t *ctx, int result) {
+    const struct pstrhttp__backend *backend;
+    int expected;
+
+    if (!ctx)
+        return;
+
+    /* Once the state is RESUMED the owner may finish the exchange and
+       recycle `ctx`, so read what is needed first. */
+    backend = ctx->backend;
+    ctx->resumeResult = result;
+
+    expected = PSTRHTTP__SUSP_SET;
+    if (PF_ATOMIC_COMPARE_EXCHANGE_STRONG(
+            &ctx->suspend, &expected, PSTRHTTP__SUSP_RESUMED
+        ))
+        return;
+
+    expected = PSTRHTTP__SUSP_PARKED;
+    if (PF_ATOMIC_COMPARE_EXCHANGE_STRONG(
+            &ctx->suspend, &expected, PSTRHTTP__SUSP_RESUMED
+        ))
+        backend->unpark(ctx);
+
+    /* Otherwise the exchange wasn't suspended: a second resume is
+       ignored, as documented. */
+}
+
+/* ------------------------------------------------------------------------ */
+/* Steps                                                                    */
+/* ------------------------------------------------------------------------ */
+
+static void enter_error(pstrhttp_ctx_t *ctx, size_t depth, size_t afterIndex) {
+    ctx->stage = PSTRHTTP__STAGE_ERROR;
+    ctx->index = 0;
+    ctx->afterIndex = afterIndex;
+    if (depth < ctx->depthLimit)
+        ctx->depthLimit = depth;
+    ctx->errorRan = true;
+    ctx->status = ctx->errStatus;
+}
+
+static void enter_after(pstrhttp_ctx_t *ctx, size_t index) {
+    ctx->stage = PSTRHTTP__STAGE_AFTER;
+    ctx->index = index;
+}
+
+/* Turns a step result into a recorded failure. Returns true if it is
+   one. */
+static bool is_failure(pstrhttp_ctx_t *ctx, int rc) {
+    if (rc >= PSTRHTTP_NEXT && rc <= PSTRHTTP_PENDING)
+        return false;
+
+    if (rc < 0) {
+        pstrhttp__fail_errno(ctx, -rc);
+    } else if (rc != PSTRHTTP_ERROR) {
+        pstrhttp_log(ctx, PSTRHTTP_LOG_ERROR, "step returned %d", rc);
+        pstrhttp__fail_errno(ctx, EINVAL);
+    } else if (!ctx->failed) {
+        /* PSTRHTTP_ERROR without pstrhttp_throw. */
+        fail(ctx, 500, 0);
+    }
+    return true;
+}
+
+/* Applies the result of the step at `ctx->stage`/`ctx->index`. */
+static void apply(pstrhttp_ctx_t *ctx, int rc) {
+    const struct pstrhttp__route *route = ctx->route;
+    bool failed = is_failure(ctx, rc);
+
+    switch (ctx->stage) {
+    case PSTRHTTP__STAGE_BEFORE: {
+        size_t depth = vecget(route->beforeDepth, ctx->index);
+
+        if (failed) {
+            enter_error(ctx, depth, 0);
+        } else if (rc == PSTRHTTP_END) {
+            ctx->depthLimit = depth;
+            enter_after(ctx, 0);
+        } else {
+            ctx->index++;
+        }
+        break;
+    }
+
+    case PSTRHTTP__STAGE_HANDLER:
+        if (failed)
+            enter_error(ctx, SIZE_MAX, 0);
+        else
+            enter_after(ctx, 0);
+        break;
+
+    case PSTRHTTP__STAGE_ERROR:
+        /* A new failure replaces the old one; the next hooks see it. */
+        if (!failed && rc == PSTRHTTP_END)
+            enter_after(ctx, ctx->afterIndex);
+        else
+            ctx->index++;
+        break;
+
+    case PSTRHTTP__STAGE_AFTER:
+        if (failed && !ctx->errorRan) {
+            enter_error(
+                ctx, vecget(route->afterDepth, ctx->index), ctx->index + 1
+            );
+        } else {
+            /* A second failure goes straight to the default rendering,
+               so ERROR and AFTER can't loop. */
+            if (failed)
+                pstrhttp__render_error(ctx);
+            ctx->index++;
+        }
+        break;
+
+    default:
+        break;
+    }
+}
+
+/* Calls a hook or handler. Returns true if the exchange is parked. */
+static bool call(pstrhttp_ctx_t *ctx, pstrhttp_fn *fn) {
+    int rc = fn(ctx), expected;
+
+    if (PF_ATOMIC_LOAD(&ctx->suspend) == PSTRHTTP__SUSP_NONE) {
+        if (rc == PSTRHTTP_PENDING) {
+            pstrhttp_log(
+                ctx,
+                PSTRHTTP_LOG_ERROR,
+                "step returned PSTRHTTP_PENDING without pstrhttp_suspend"
+            );
+            rc = -EINVAL;
+        }
+        apply(ctx, rc);
+        return false;
+    }
+
+    /* Suspended, whatever the step returned: `pstrhttp_resume` may
+       already be on its way. */
+    if (rc != PSTRHTTP_PENDING)
+        pstrhttp_log(
+            ctx,
+            PSTRHTTP_LOG_WARN,
+            "step called pstrhttp_suspend but returned %d",
+            rc
+        );
+
+    ctx->backend->park(ctx);
+
+    expected = PSTRHTTP__SUSP_SET;
+    if (!PF_ATOMIC_COMPARE_EXCHANGE_STRONG(
+            &ctx->suspend, &expected, PSTRHTTP__SUSP_PARKED
+        ))
+        ctx->backend->unpark(ctx); /* Resumed while parking */
+
+    return true;
+}
+
+/* Runs the next hook of `hooks`, skipping those deeper than the limit.
+   Returns 1 if parked, 0 after a step, -1 when the stage is over. */
+static int next_hook(
+    pstrhttp_ctx_t *ctx, vec(pstrhttp__hook) hooks, vec(size_t) depths
+) {
+    while (ctx->index < veclen(hooks)
+           && vecget(depths, ctx->index) > ctx->depthLimit)
+        ctx->index++;
+
+    if (ctx->index >= veclen(hooks))
+        return -1;
+
+    return call(ctx, vecget(hooks, ctx->index)) ? 1 : 0;
+}
+
+/* BODY: decides how the body is read. Returns true if it is needed. */
+static bool body_stage(pstrhttp_ctx_t *ctx) {
+    const pstrhttp_node_t *node = ctx->route->node;
+
+    if (!node || ctx->invalid) {
+        ctx->stage = PSTRHTTP__STAGE_HANDLER;
+        return false;
+    }
+
+    switch (ctx->input) {
+    case PSTRHTTP__INPUT_WAITING: {
+        uint64_t limit = node->bodyMode == PSTRHTTP__BODY_BUFFER
+            ? ctx->route->bodyLimit
+            : node->bodyStreamLimit;
+
+        if (node->bodyMode == PSTRHTTP__BODY_MULTIPART) {
+            /* TODO(M5): streaming multipart parser. */
+            ctx->input = PSTRHTTP__INPUT_DISCARD;
+            throwf(ctx, 501, "Multipart bodies are not supported yet");
+            enter_error(ctx, SIZE_MAX, 0);
+            return false;
+        }
+
+        if (ctx->hasLength && ctx->contentLength > limit) {
+            ctx->input = PSTRHTTP__INPUT_DISCARD;
+            throwf(ctx, 413, NULL);
+            enter_error(ctx, SIZE_MAX, 0);
+            return false;
+        }
+
+        ctx->bodyLimit = limit;
+        ctx->input = PSTRHTTP__INPUT_READING;
+        if (node->bodyMode == PSTRHTTP__BODY_BUFFER && ctx->hasLength)
+            pstrreserve(&ctx->body, (size_t)ctx->contentLength);
+        return true;
+    }
+
+    case PSTRHTTP__INPUT_READING:
+        return true;
+
+    case PSTRHTTP__INPUT_DISCARD:
+        if (ctx->bodyError == EMSGSIZE)
+            throwf(ctx, 413, NULL);
+        else
+            pstrhttp__fail_errno(ctx, ctx->bodyError);
+        enter_error(ctx, SIZE_MAX, 0);
+        return false;
+
+    default:
+        ctx->stage = PSTRHTTP__STAGE_HANDLER;
+        return false;
+    }
+}
+
+/* HANDLER: the route handler, or the answer to a request without one.
+   Returns true if parked. */
+static bool handler_stage(pstrhttp_ctx_t *ctx) {
+    const pstrhttp_node_t *node = ctx->route->node;
+
+    if (ctx->invalid) {
+        throwf(ctx, 400, "%s", ctx->invalid);
+    } else if (!node && ctx->allowed) {
+        char allow[128];
+
+        pstrhttp__method_list(ctx->allowed, allow, sizeof(allow));
+        pstrhttp__add_header(ctx, "Allow", 5, allow, strlen(allow));
+        throwf(ctx, 405, NULL);
+    } else if (!node) {
+        throwf(ctx, 404, NULL);
+    } else if (!node->handler) {
+        /* TODO(M5, M7): static files and WebSockets. */
+        throwf(ctx, 501, NULL);
+    } else {
+        return call(ctx, node->handler);
+    }
+
+    enter_error(ctx, SIZE_MAX, 0);
+    return false;
+}
+
+int pstrhttp__exchange_run(pstrhttp_ctx_t *ctx) {
+    const struct pstrhttp__route *route = ctx->route;
+    int rc;
+
+    if (PF_ATOMIC_LOAD(&ctx->suspend) == PSTRHTTP__SUSP_RESUMED) {
+        PF_ATOMIC_STORE(&ctx->suspend, PSTRHTTP__SUSP_NONE);
+        apply(ctx, ctx->resumeResult);
+    }
+
+    for (;;) {
+        switch (ctx->stage) {
+        case PSTRHTTP__STAGE_BEFORE:
+            rc = next_hook(ctx, route->before, route->beforeDepth);
+            if (rc > 0)
+                return PSTRHTTP__RUN_OK;
+            if (rc < 0)
+                ctx->stage = PSTRHTTP__STAGE_BODY;
+            break;
+
+        case PSTRHTTP__STAGE_BODY:
+            if (body_stage(ctx))
+                return PSTRHTTP__RUN_BODY;
+            break;
+
+        case PSTRHTTP__STAGE_HANDLER:
+            if (handler_stage(ctx))
+                return PSTRHTTP__RUN_OK;
+            break;
+
+        case PSTRHTTP__STAGE_ERROR:
+            rc = next_hook(ctx, route->error, route->errorDepth);
+            if (rc > 0)
+                return PSTRHTTP__RUN_OK;
+            if (rc < 0) {
+                pstrhttp__render_error(ctx);
+                enter_after(ctx, ctx->afterIndex);
+            }
+            break;
+
+        case PSTRHTTP__STAGE_AFTER:
+            rc = next_hook(ctx, route->after, route->afterDepth);
+            if (rc > 0)
+                return PSTRHTTP__RUN_OK;
+            if (rc < 0)
+                ctx->stage = PSTRHTTP__STAGE_SEND;
+            break;
+
+        case PSTRHTTP__STAGE_SEND: {
+            pstrhttp_t *srv = ctx->srv;
+            const struct pstrhttp__backend *backend = ctx->backend;
+
+            /* `send` may finish the exchange and recycle `ctx`. */
+            ctx->stage = PSTRHTTP__STAGE_DONE;
+            rc = backend->send(ctx);
+            if (rc)
+                pstrhttp__log(
+                    srv,
+                    PSTRHTTP_LOG_ERROR,
+                    "%s backend: sending a response failed: %s",
+                    backend->name,
+                    strerror(rc)
+                );
+            return PSTRHTTP__RUN_OK;
+        }
+
+        default:
+            return PSTRHTTP__RUN_OK;
+        }
+    }
+}

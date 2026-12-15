@@ -16,6 +16,10 @@ extern const pf_test_t lifecycle_tests[];
 extern const pf_test_t path_tests[];
 extern const pf_test_t tree_tests[];
 extern const pf_test_t router_tests[];
+extern const pf_test_t pipeline_tests[];
+extern const pf_test_t request_tests[];
+extern const pf_test_t response_tests[];
+extern const pf_test_t json_tests[];
 
 /* Helpers (helpers.c) */
 
@@ -35,6 +39,24 @@ struct pstrhttp_t *test_build(
 
 /** Frees a server from `test_build`. */
 void test_free(struct pstrhttp_t *srv);
+
+struct pstrhttp_response;
+
+/** Dispatches `method url` with an optional body and no headers. */
+int test_request(
+    struct pstrhttp_t *srv,
+    const char *method,
+    const char *url,
+    const char *body,
+    struct pstrhttp_response *out
+);
+
+/** Returns non-zero if the captured body is exactly `text`. */
+int test_body_is(const struct pstrhttp_response *res, const char *text);
+
+/** Returns the first value of a response header, NUL-terminated in a
+    static buffer, or NULL. */
+const char *test_header(const struct pstrhttp_response *res, const char *name);
 
 /** Log sink that counts messages and keeps the first one. */
 struct test_log {

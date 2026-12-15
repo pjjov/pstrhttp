@@ -17,9 +17,14 @@
 #include <pstring/http.h>
 
 #include <allocator.h>
+#include <allocator_aligned.h>
 #include <allocator_arena.h>
+#include <cpolyfill/atomic.h>
+#include <cpolyfill/threads.h>
 #include <iter/dict.h>
 #include <iter/vec.h>
+#include <pstring/format.h>
+#include <pstring/transform.h>
 #include <stdbool.h>
 
 struct pstrhttp__backend;
@@ -27,6 +32,11 @@ struct pstrhttp__rnode;
 
 /** Default limit of buffered request bodies. */
 #define PSTRHTTP__DEFAULT_MAX_BODY ((size_t)1 << 20)
+
+/** Idle contexts kept for reuse, and the arena size above which a
+    context's arena is released instead of kept. */
+#define PSTRHTTP__POOL_MAX 64
+#define PSTRHTTP__POOL_ARENA_MAX ((size_t)64 << 10)
 
 /* libiter needs a plain type name for function pointers. */
 typedef pstrhttp_fn *pstrhttp__hook;
@@ -38,6 +48,12 @@ typedef struct pstrhttp__value {
     void *value;
     pstrhttp_free_fn *free;
 } pstrhttp__value;
+
+/** A header, query parameter or cookie: slices or arena strings. */
+typedef struct pstrhttp__header {
+    pstring_t name;
+    pstring_t value;
+} pstrhttp__header;
 
 /** Kinds of tree nodes. */
 enum pstrhttp__node_kind {
@@ -96,6 +112,13 @@ struct pstrhttp__route {
     vec(pstrhttp__hook) after;
     vec(pstrhttp__hook) error;
 
+    /* Depth of the node of each hook above (root = 0), so a failure or
+       `PSTRHTTP_END` only runs ERROR and AFTER hooks of the nodes the
+       request reached. */
+    vec(size_t) beforeDepth;
+    vec(size_t) afterDepth;
+    vec(size_t) errorDepth;
+
     /** Values of the node and its ancestors, the nearest one winning. */
     dict(pstrhttp__key, void *) values;
 
@@ -144,10 +167,115 @@ struct pstrhttp_t {
 
     const struct pstrhttp__backend *backend;
     void *backendData;
+
+    /* Idle contexts, see ctx.c. Per I/O thread from M4. */
+    pf_mtx_t poolLock;
+    pstrhttp_ctx_t *pool;
+    size_t poolSize;
+
+    /* Generated request IDs: a random base and a counter. */
+    uint64_t idBase;
+    PF_ATOMIC(uint64_t) idCounter;
+};
+
+/** Steps of the pipeline, in order. ERROR runs before AFTER. */
+enum pstrhttp__stage {
+    PSTRHTTP__STAGE_BEFORE,
+    PSTRHTTP__STAGE_BODY,
+    PSTRHTTP__STAGE_HANDLER,
+    PSTRHTTP__STAGE_ERROR,
+    PSTRHTTP__STAGE_AFTER,
+    PSTRHTTP__STAGE_SEND,
+    PSTRHTTP__STAGE_DONE,
+};
+
+/** State of the request body. */
+enum pstrhttp__input {
+    PSTRHTTP__INPUT_NONE,    /** The request has no body */
+    PSTRHTTP__INPUT_WAITING, /** A body follows, the core hasn't asked yet */
+    PSTRHTTP__INPUT_READING, /** The backend feeds `pstrhttp__exchange_body` */
+    PSTRHTTP__INPUT_DONE,    /** Complete */
+    PSTRHTTP__INPUT_DISCARD, /** Not wanted: the backend drops the rest */
+};
+
+/** Suspension of a step, `ctx->suspend`. */
+enum pstrhttp__suspend {
+    PSTRHTTP__SUSP_NONE,
+    PSTRHTTP__SUSP_SET,     /** `pstrhttp_suspend` called, step running */
+    PSTRHTTP__SUSP_PARKED,  /** The backend parked the connection */
+    PSTRHTTP__SUSP_RESUMED, /** `pstrhttp_resume` stored the result */
+};
+
+struct pstrhttp_ctx_t {
+    pstrhttp_t *srv;
+    const struct pstrhttp__backend *backend; /** Owns the connection */
+    void *conn;                              /** Backend connection */
+    const struct pstrhttp__route *route; /** Matched, or `&srv->unmatched` */
+
+    /** Cleared after each exchange; its first blocks are kept. Used
+        through `aligned`, since pstring asks for 32-byte alignment and
+        the arena only guarantees `max_align_t`. */
+    arena_allocator_t arena;
+    align_allocator_t aligned;
+    pstrhttp_ctx_t *nextFree; /** Pool link */
+
+    /* Request. Strings are copies in the arena. */
+    unsigned method;
+    pstring_t methodName;
+    pstring_t target;
+    pstring_t path;      /** Normalized, empty if the target is invalid */
+    const char *invalid; /** Why the request gets 400, or NULL */
+    unsigned allowed;    /** If no route matched: methods for 405 */
+    pstring_t remoteAddr;
+    bool secure;
+    vec(pstrhttp__header) headers;
+    pstring_t *params; /** Values, in the order of `route->params` */
+    size_t paramCount;
+    vec(pstrhttp__header) query;   /** NULL until first used */
+    vec(pstrhttp__header) cookies; /** NULL until first used */
+    pstring_t requestId;           /** Empty until first used */
+
+    /* Request body. */
+    enum pstrhttp__input input;
+    bool hasLength; /** `Content-Length` was sent */
+    uint64_t contentLength;
+    uint64_t received;
+    uint64_t bodyLimit; /** Of the current route and body mode */
+    int bodyError;      /** Failure while reading, raised at BODY */
+    pstring_t body;     /** Buffered body, owned, arena allocator */
+
+    /* Response. */
+    int status;
+    vec(pstrhttp__header) resHeaders;
+    pstring_t resBody; /** Owned, arena allocator */
+
+    /** Per-request values (`free` unused), NULL until first set. */
+    vec(pstrhttp__value) values;
+
+    /* Failure, from `pstrhttp_throw` or an errno result. */
+    bool failed;
+    int errStatus;
+    int errnum;
+    bool hasMessage;
+    pstring_t errMessage;
+    bool errorRan; /** ERROR hooks already ran once */
+
+    /* Pipeline cursor. */
+    enum pstrhttp__stage stage;
+    size_t index;      /** Next hook of the current stage */
+    size_t afterIndex; /** AFTER hook to continue with after ERROR */
+    size_t depthLimit; /** ERROR and AFTER skip hooks deeper than this */
+
+    /** `pstrhttp__suspend`; `resumeResult` is published by it. */
+    PF_ATOMIC(int) suspend;
+    int resumeResult;
+
+    PF_ATOMIC(int) aborted;
 };
 
 /** A request as parsed by a backend, handed to `pstrhttp__exchange_begin`.
-    Strings only need to live until that call returns. */
+    Strings only need to live until that call returns. Whether a body
+    follows is read from `Content-Length` and `Transfer-Encoding`. */
 struct pstrhttp__request {
     pstring_t method;
     pstring_t target; /** Raw request target */
@@ -238,6 +366,61 @@ int pstrhttp__pattern_check(
 int pstrhttp__path_normalize(
     char *out, size_t *outLength, const char *target, size_t length
 );
+
+/* Contexts (ctx.c) */
+
+/** Frees the idle contexts of a server. */
+void pstrhttp__pool_free(pstrhttp_t *srv);
+
+/** Returns the arena of a context. */
+static inline allocator_t *pstrhttp__ctx_arena(pstrhttp_ctx_t *ctx) {
+    return &ctx->aligned.alloc;
+}
+
+/** Copies `length` bytes into the context arena, NUL-terminated.
+    Returns 0 or ENOMEM. */
+int pstrhttp__ctx_strdup(
+    pstrhttp_ctx_t *ctx, pstring_t *out, const char *str, size_t length
+);
+
+/** Compares ASCII strings ignoring case, for header names. */
+bool pstrhttp__casecmp(const pstring_t *a, const char *b, size_t length);
+
+/* Response (response.c) */
+
+/** Returns the reason phrase of a status, "Unknown" if there is none. */
+const char *pstrhttp__reason(int status);
+
+/** Returns false if the response must not have a body: HEAD requests,
+    1xx, 204 and 304. */
+bool pstrhttp__response_has_body(const pstrhttp_ctx_t *ctx);
+
+/** Header name and value checks. Return 0 or EINVAL. */
+int pstrhttp__check_name(const char *name, size_t length);
+int pstrhttp__check_value(const char *value, size_t length);
+
+/** Adds a response header without checking it. Returns 0 or ENOMEM. */
+int pstrhttp__add_header(
+    pstrhttp_ctx_t *ctx,
+    const char *name,
+    size_t nameLength,
+    const char *value,
+    size_t valueLength
+);
+
+/** Writes the names of the methods in `mask` to `out` (`GET, POST`). */
+void pstrhttp__method_list(unsigned mask, char *out, size_t size);
+
+/** Returns the method bit of a method name, PSTRHTTP_OTHER if unknown. */
+unsigned pstrhttp__method_bit(const pstring_t *name);
+
+/* Pipeline (pipeline.c) */
+
+/** Records a failure with an errno code (status 500). */
+void pstrhttp__fail_errno(pstrhttp_ctx_t *ctx, int errnum);
+
+/** Replaces the response with the default rendering of the failure. */
+void pstrhttp__render_error(pstrhttp_ctx_t *ctx);
 
 /* Router (router.c) */
 
