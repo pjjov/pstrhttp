@@ -409,9 +409,16 @@ enum pstrhttp_file_flags {
     PSTRHTTP_FILE_IMMUTABLE = 1u << 4, /** Long-lived `Cache-Control` */
 };
 
-/** Serves files from `dir` under `prefix`, with ranges, conditional
-    requests (ETag, Last-Modified) and content types. Requests can't
-    reach files outside of `dir`.
+/** Serves files from `dir` under `prefix` for GET and HEAD, like
+    `pstrhttp_send_file`. Requests can't reach files outside of `dir`:
+    paths are normalized before routing, names starting with `.` are 404
+    unless `PSTRHTTP_FILE_DOTFILES`, `\` and `:` are refused, and unless
+    `PSTRHTTP_FILE_SYMLINKS` a symlink may only lead to a file inside
+    `dir`. A directory is 404, or with `PSTRHTTP_FILE_INDEX` serves its
+    `index.html`, after a 301 to the URL ending in `/`. A relative `dir`
+    is resolved against the working directory at each request. Missing
+    and unreadable files are both 404. The node's hooks run as for a
+    route, and with `workers` files are opened on a worker.
 */
 PSTR_API pstrhttp_node_t *pstrhttp_static(
     pstrhttp_node_t *parent, const char *prefix, const char *dir, unsigned flags

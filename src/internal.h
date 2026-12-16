@@ -459,6 +459,9 @@ int pstrhttp__file_respond(
     pstrhttp_ctx_t *ctx, int fd, const char *name, unsigned flags
 );
 
+/** The handler of static file nodes (static.c). */
+int pstrhttp__static_serve(pstrhttp_ctx_t *ctx);
+
 /** Adds a response header without checking it. Returns 0 or ENOMEM. */
 int pstrhttp__add_header(
     pstrhttp_ctx_t *ctx,

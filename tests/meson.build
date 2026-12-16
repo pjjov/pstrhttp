@@ -24,6 +24,7 @@ tests = executable(
     'request.c',
     'response.c',
     'router.c',
+    'static.c',
     'tree.c',
     'worker.c',
     c_args: unit_args,

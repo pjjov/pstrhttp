@@ -486,8 +486,11 @@ static bool handler_stage(pstrhttp_ctx_t *ctx) {
         throwf(ctx, 405, NULL);
     } else if (!node) {
         throwf(ctx, 404, NULL);
+    } else if (node->kind == PSTRHTTP__NODE_STATIC) {
+        /* Blocking file I/O: offloaded like any handler. */
+        return call(ctx, pstrhttp__static_serve);
     } else if (!node->handler) {
-        /* TODO(M5, M7): static files and WebSockets. */
+        /* TODO(M7): WebSockets. */
         throwf(ctx, 501, NULL);
     } else {
         return call(ctx, node->handler);
