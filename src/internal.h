@@ -21,6 +21,7 @@
 #include <allocator_arena.h>
 #include <cpolyfill/atomic.h>
 #include <cpolyfill/threads.h>
+#include <iter/channel.h>
 #include <iter/dict.h>
 #include <iter/vec.h>
 #include <pstring/format.h>
@@ -168,10 +169,15 @@ struct pstrhttp_t {
     const struct pstrhttp__backend *backend;
     void *backendData;
 
-    /* Idle contexts, see ctx.c. Per I/O thread from M4. */
+    /* Idle contexts, see ctx.c. */
     pf_mtx_t poolLock;
     pstrhttp_ctx_t *pool;
     size_t poolSize;
+
+    /* Worker pool (worker.c), only with `opt.workers > 0`. */
+    channel(pstrhttp_ctx_t *) work;
+    pf_thrd_t *workers;
+    size_t workerCount;
 
     /* Generated request IDs: a random base and a counter. */
     uint64_t idBase;
@@ -265,6 +271,12 @@ struct pstrhttp_ctx_t {
     size_t index;      /** Next hook of the current stage */
     size_t afterIndex; /** AFTER hook to continue with after ERROR */
     size_t depthLimit; /** ERROR and AFTER skip hooks deeper than this */
+
+    /* Worker handoff. `offloaded`: the backend parked the connection so a
+       worker runs the steps; `onWorker`: the pipeline runs on a worker.
+       Both are cleared when the backend runs the exchange again. */
+    bool offloaded;
+    bool onWorker;
 
     /** `pstrhttp__suspend`; `resumeResult` is published by it. */
     PF_ATOMIC(int) suspend;
@@ -421,6 +433,20 @@ void pstrhttp__fail_errno(pstrhttp_ctx_t *ctx, int errnum);
 
 /** Replaces the response with the default rendering of the failure. */
 void pstrhttp__render_error(pstrhttp_ctx_t *ctx);
+
+/* Workers (worker.c) */
+
+/** Starts `opt.workers` threads, if any. Returns 0 or an errno code. */
+int pstrhttp__workers_start(pstrhttp_t *srv);
+
+/** Closes the work channel and joins the workers. Contexts must not be
+    offloaded anymore. */
+void pstrhttp__workers_stop(pstrhttp_t *srv);
+
+/** Runs the pipeline of an offloaded context on the calling worker until
+    it suspends or needs its I/O thread back (body or response), then
+    unparks it. */
+void pstrhttp__worker_run(pstrhttp_ctx_t *ctx);
 
 /* Router (router.c) */
 

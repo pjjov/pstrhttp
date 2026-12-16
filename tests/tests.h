@@ -21,6 +21,7 @@ extern const pf_test_t request_tests[];
 extern const pf_test_t response_tests[];
 extern const pf_test_t json_tests[];
 extern const pf_test_t microhttpd_tests[];
+extern const pf_test_t worker_tests[];
 
 /* Helpers (helpers.c) */
 

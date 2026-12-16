@@ -23,6 +23,7 @@ tests = executable(
     'response.c',
     'router.c',
     'tree.c',
+    'worker.c',
     c_args: unit_args,
     dependencies: [pstrhttp_internal_dep],
 )

@@ -33,7 +33,9 @@ src/ctx.c                       context pool, exchange begin/body/done, values,
                                 request IDs, per-request log
 src/request.c                   request accessors, query and cookie parsers
 src/response.c                  status, headers, body, redirects, cookies
-src/pipeline.c                  resumable pipeline, errors, suspend/resume
+src/pipeline.c                  resumable pipeline, errors, suspend/resume,
+                                worker offload
+src/worker.c                    worker pool (`opt.workers` threads, `channel`)
 src/backend/<name>.c            one file per backend (dispatch = in-process tests,
                                 microhttpd = libmicrohttpd >= 1.0)
 src/backend/stub.c              placeholders until a backend is implemented
@@ -110,6 +112,11 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
 - `pstrhttp_resume`, `pstrhttp_stop`, `pstrhttp_stream_write` and
   `pstrhttp_ws_send` are callable from any thread; everything else on a
   context runs on the thread that currently owns it.
+- With workers, hooks and handlers run on workers, but `send` and
+  `exchange_body` always run on the backend thread that owns the
+  connection: the pipeline yields back (`unpark`) before either.
+  Workers never wait on the work channel or the backend, so a full
+  channel can't deadlock.
 - Core code never includes a backend library header. Backend-specific
   code lives in `src/backend/<name>.c` and `include/pstring/http/<name>.h`.
 - Parsers (request line, headers, query, cookies, multipart, WebSocket

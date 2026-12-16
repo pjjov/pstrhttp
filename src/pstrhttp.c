@@ -140,9 +140,11 @@ static const struct pstrhttp__backend *select_backend(
         return NULL;
     }
 
+    /* Workers take over parked connections. */
     if ((opt->tls.certFile && !(backend->caps & PSTRHTTP__CAP_TLS))
         || ((opt->flags & PSTRHTTP_OPT_SOCKET)
-            && !(backend->caps & PSTRHTTP__CAP_SOCKET))) {
+            && !(backend->caps & PSTRHTTP__CAP_SOCKET))
+        || (opt->workers && !(backend->caps & PSTRHTTP__CAP_SUSPEND))) {
         *error = ENOTSUP;
         return NULL;
     }
@@ -198,6 +200,12 @@ int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
 
     pstrhttp__compile(srv);
 
+    if (!srv->error) {
+        error = pstrhttp__workers_start(srv);
+        if (error)
+            srv->error = error;
+    }
+
     if (srv->error) {
         error = srv->error;
         pstrhttp__destroy(srv);
@@ -212,6 +220,7 @@ int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
 void pstrhttp__destroy(pstrhttp_t *srv) {
     allocator_t *allocator = srv->allocator;
 
+    pstrhttp__workers_stop(srv);
     pstrhttp__pool_free(srv);
     pf_mtx_destroy(&srv->poolLock);
     pstrhttp__tree_free(srv);

@@ -12,6 +12,7 @@ src = files(
     'response.c',
     'router.c',
     'tree.c',
+    'worker.c',
 )
 
 if microhttpd_dep.found()

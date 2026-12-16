@@ -23,6 +23,14 @@
     RESUMED; from PARKED it also unparks. If it wins the race against
     parking, the pipeline unparks itself. Either way the backend calls
     `exchange_run` again, which applies the stored result.
+
+    Workers: with a pool, `call` doesn't run user code on the backend's
+    thread. It parks the connection (`offloaded`) and sends the context to
+    the pool; the worker runs steps until the body is needed or the
+    response is ready, and unparks so the backend's thread continues. A
+    step suspended on a worker needs no second park: the connection is
+    still parked, and a resume that wins the race is applied in place.
+
 */
 
 #include "backend.h"
@@ -255,10 +263,31 @@ static void apply(pstrhttp_ctx_t *ctx, int rc) {
     }
 }
 
-/* Calls a hook or handler. Returns true if the exchange is parked. */
-static bool call(pstrhttp_ctx_t *ctx, pstrhttp_fn *fn) {
-    int rc = fn(ctx), expected;
+/* Parks the connection and hands `ctx` to the worker pool. */
+static void offload(pstrhttp_ctx_t *ctx) {
+    pstrhttp_t *srv = ctx->srv;
 
+    ctx->backend->park(ctx);
+    ctx->offloaded = true;
+
+    /* The channel only closes in `pstrhttp_close`, once no exchange is
+       left; should it fail anyway, this thread does the worker's job. */
+    if (channelsend(srv->work, &ctx))
+        pstrhttp__worker_run(ctx);
+}
+
+/* Calls a hook or handler, or offloads it to a worker. Returns true if
+   the exchange is parked. */
+static bool call(pstrhttp_ctx_t *ctx, pstrhttp_fn *fn) {
+    bool offloaded = ctx->offloaded;
+    int rc, expected;
+
+    if (ctx->srv->work && !ctx->onWorker) {
+        offload(ctx);
+        return true;
+    }
+
+    rc = fn(ctx);
     if (PF_ATOMIC_LOAD(&ctx->suspend) == PSTRHTTP__SUSP_NONE) {
         if (rc == PSTRHTTP_PENDING) {
             pstrhttp_log(
@@ -282,15 +311,24 @@ static bool call(pstrhttp_ctx_t *ctx, pstrhttp_fn *fn) {
             rc
         );
 
-    ctx->backend->park(ctx);
+    /* On a worker the connection is parked already. */
+    if (!offloaded)
+        ctx->backend->park(ctx);
 
     expected = PSTRHTTP__SUSP_SET;
-    if (!PF_ATOMIC_COMPARE_EXCHANGE_STRONG(
+    if (PF_ATOMIC_COMPARE_EXCHANGE_STRONG(
             &ctx->suspend, &expected, PSTRHTTP__SUSP_PARKED
         ))
-        ctx->backend->unpark(ctx); /* Resumed while parking */
+        return true; /* `ctx` belongs to the resumer now */
 
-    return true;
+    /* Resumed before parking finished. */
+    if (!offloaded) {
+        ctx->backend->unpark(ctx);
+        return true;
+    }
+    PF_ATOMIC_STORE(&ctx->suspend, PSTRHTTP__SUSP_NONE);
+    apply(ctx, ctx->resumeResult);
+    return false;
 }
 
 /* Runs the next hook of `hooks`, skipping those deeper than the limit.
@@ -388,14 +426,14 @@ static bool handler_stage(pstrhttp_ctx_t *ctx) {
     return false;
 }
 
-int pstrhttp__exchange_run(pstrhttp_ctx_t *ctx) {
+/* Result of `run` on a worker: the backend's thread must continue. */
+#define RUN_YIELD (-1)
+
+/* Runs steps until the exchange parks, needs the body (RUN_BODY), or,
+   on a worker, needs the backend (RUN_YIELD). */
+static int run(pstrhttp_ctx_t *ctx) {
     const struct pstrhttp__route *route = ctx->route;
     int rc;
-
-    if (PF_ATOMIC_LOAD(&ctx->suspend) == PSTRHTTP__SUSP_RESUMED) {
-        PF_ATOMIC_STORE(&ctx->suspend, PSTRHTTP__SUSP_NONE);
-        apply(ctx, ctx->resumeResult);
-    }
 
     for (;;) {
         switch (ctx->stage) {
@@ -409,7 +447,7 @@ int pstrhttp__exchange_run(pstrhttp_ctx_t *ctx) {
 
         case PSTRHTTP__STAGE_BODY:
             if (body_stage(ctx))
-                return PSTRHTTP__RUN_BODY;
+                return ctx->onWorker ? RUN_YIELD : PSTRHTTP__RUN_BODY;
             break;
 
         case PSTRHTTP__STAGE_HANDLER:
@@ -439,6 +477,9 @@ int pstrhttp__exchange_run(pstrhttp_ctx_t *ctx) {
             pstrhttp_t *srv = ctx->srv;
             const struct pstrhttp__backend *backend = ctx->backend;
 
+            if (ctx->onWorker)
+                return RUN_YIELD;
+
             /* `send` may finish the exchange and recycle `ctx`. */
             ctx->stage = PSTRHTTP__STAGE_DONE;
             rc = backend->send(ctx);
@@ -457,4 +498,25 @@ int pstrhttp__exchange_run(pstrhttp_ctx_t *ctx) {
             return PSTRHTTP__RUN_OK;
         }
     }
+}
+
+int pstrhttp__exchange_run(pstrhttp_ctx_t *ctx) {
+    /* The connection is served by this thread again. */
+    ctx->offloaded = false;
+    ctx->onWorker = false;
+
+    if (PF_ATOMIC_LOAD(&ctx->suspend) == PSTRHTTP__SUSP_RESUMED) {
+        PF_ATOMIC_STORE(&ctx->suspend, PSTRHTTP__SUSP_NONE);
+        apply(ctx, ctx->resumeResult);
+    }
+
+    return run(ctx);
+}
+
+void pstrhttp__worker_run(pstrhttp_ctx_t *ctx) {
+    ctx->onWorker = true;
+
+    /* Parked by a suspension: `ctx` belongs to the resumer. */
+    if (run(ctx) == RUN_YIELD)
+        ctx->backend->unpark(ctx);
 }

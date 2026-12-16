@@ -232,8 +232,11 @@ struct pstrhttp_opt {
 
     /** Threads doing network I/O. 0 lets the backend decide. */
     unsigned ioThreads;
-    /** Threads running handlers. 0 runs handlers on the I/O threads,
-        which suits handlers that never block. */
+    /** Threads running hooks and handlers. 0 runs them on the I/O
+        threads, which suits steps that never block. Otherwise each run of
+        steps moves to a worker and back, and request bodies and
+        responses stay on the I/O threads. Needs a backend that can
+        suspend exchanges (ENOTSUP otherwise). */
     unsigned workers;
 
     struct pstrhttp_limits limits;

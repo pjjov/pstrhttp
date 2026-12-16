@@ -71,11 +71,14 @@ struct pstrhttp__backend {
         by the core on the thread running the pipeline. */
     int (*send)(pstrhttp_ctx_t *ctx);
 
-    /** `park` is called on the pipeline thread when a step suspended:
-        the connection must stop being served until `unpark`. `unpark` is
-        callable from any thread, also before `park` has returned on the
-        pipeline thread; the backend hands the context back to the thread
-        that owns the connection, which calls `pstrhttp__exchange_run`. */
+    /** `park` is called inside `pstrhttp__exchange_run` when a step
+        suspended, or before the core hands the context to a worker: the
+        connection must stop being served until `unpark`. `unpark` is
+        callable from any thread (a worker, or the one calling
+        `pstrhttp_resume`), but only after `park` has returned; the
+        backend hands the context back to the thread that owns the
+        connection, which calls `pstrhttp__exchange_run`. A parked
+        connection is unparked exactly once. */
     int (*park)(pstrhttp_ctx_t *ctx);
     void (*unpark)(pstrhttp_ctx_t *ctx);
 
@@ -142,7 +145,11 @@ const struct pstrhttp__backend *pstrhttp__backend_find(
        pstrhttp__exchange_done(ctx);                 (after sending)
 
    A suspended exchange returns from `exchange_run` after `park`; the
-   backend calls `exchange_run` again after `unpark`. A body that was
+   backend calls `exchange_run` again after `unpark`. With workers the
+   same happens before every run of hooks or the handler: `exchange_run`
+   parks, a worker runs the steps and unparks once the body is needed or
+   the response is ready, so `send` and `exchange_body` stay on the
+   thread that owns the connection. A body that was
    never asked for (`ctx->input` is not READING or DONE when the response
    is sent) must be discarded by the backend, or the connection closed. */
 

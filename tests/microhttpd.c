@@ -701,6 +701,92 @@ static int test_run_stop(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+/* Same app with handlers on two workers. */
+static pstrhttp_t *start_workers(int *port) {
+    struct pstrhttp_opt opt;
+    pstrhttp_t *srv;
+
+    base_options(&opt);
+    opt.workers = 2;
+    srv = pstrhttp_open(&opt);
+    if (!srv)
+        return NULL;
+    if (pstrhttp_start(srv)) {
+        pstrhttp_close(srv);
+        return NULL;
+    }
+    *port = pstrhttp_port(srv);
+    return srv;
+}
+
+static int test_workers(int seed, int i) {
+    struct client c;
+    struct reply r;
+    pstrhttp_ctx_t *ctx;
+    pstrhttp_t *srv;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    srv = start_workers(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+    PF_ASSERT_ALWAYS_EQ(client_open(&c, port), 0);
+
+    for (int k = 0; k < 3; k++) {
+        PF_ASSERT_ALWAYS_EQ(
+            client_send(&c, "GET /hello HTTP/1.1\r\nHost: x\r\n\r\n"), 0
+        );
+        PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+        PF_ASSERT_ALWAYS_EQ(r.status, 200);
+        PF_ASSERT_ALWAYS_STR_EQ(r.body, "hello");
+    }
+
+    /* The body is read on the I/O thread between two worker runs. */
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(
+            &c,
+            "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 11\r\n\r\n"
+            "hello world"
+        ),
+        0
+    );
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "hello world");
+
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(
+            &c,
+            "POST /small/echo HTTP/1.1\r\nHost: x\r\nContent-Length: 11\r\n"
+            "\r\nhello world"
+        ),
+        0
+    );
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 413);
+    client_close(&c);
+
+    /* A BEFORE hook suspended on a worker, resumed from here. */
+    PF_ASSERT_ALWAYS_EQ(client_open(&c, port), 0);
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(
+            &c,
+            "POST /held/echo HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n"
+            "\r\nbody"
+        ),
+        0
+    );
+    ctx = wait_parked();
+    PF_ASSERT_ALWAYS_NOT_NULL(ctx);
+    pstrhttp_resume(ctx, PSTRHTTP_NEXT);
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "body");
+    client_close(&c);
+
+    pstrhttp_close(srv);
+    return PF_TEST_PASS;
+}
+
 static int test_user_socket(int seed, int i) {
     struct pstrhttp_opt opt;
     pf_sockaddr_t addr;
@@ -781,6 +867,7 @@ const pf_test_t microhttpd_tests[] = {
     { test_suspend, "suspend" },
     { test_close_waits_for_parked, "close_waits_for_parked" },
     { test_run_stop, "run_stop" },
+    { test_workers, "workers" },
     { test_user_socket, "user_socket" },
     { test_options, "options" },
     { 0 },

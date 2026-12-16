@@ -16,6 +16,7 @@ static const pf_suite_t suites[] = {
     { "pipeline", 1, pipeline_tests },
     { "request", 1, request_tests },
     { "response", 1, response_tests },
+    { "worker", 1, worker_tests },
     { "microhttpd", 1, microhttpd_tests },
 #ifdef PSTRHTTP_TEST_JSON
     { "json", 1, json_tests },
