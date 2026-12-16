@@ -78,7 +78,8 @@ struct pstrhttp__backend {
         `pstrhttp_resume`), but only after `park` has returned; the
         backend hands the context back to the thread that owns the
         connection, which calls `pstrhttp__exchange_run`. A parked
-        connection is unparked exactly once. */
+        connection is unparked exactly once, unless shutdown cancels it
+        with `pstrhttp__exchange_cancel`. */
     int (*park)(pstrhttp_ctx_t *ctx);
     void (*unpark)(pstrhttp_ctx_t *ctx);
 
@@ -187,6 +188,16 @@ int pstrhttp__exchange_body(
 /** The client disconnected. `pstrhttp_aborted` reports it from now on;
     the exchange still ends with `exchange_done`. Any thread. */
 void pstrhttp__exchange_aborted(pstrhttp_ctx_t *ctx);
+
+/** Shutdown gives up on a parked exchange. Marks it aborted, then, if a
+    step suspended it and `pstrhttp_resume` wasn't called yet, detaches
+    it from the backend and returns true: the backend must forget `ctx`
+    and close the connection (unpark it without running the exchange).
+    The context lives on until the user's `pstrhttp_resume`, which
+    returns it to the pool; `pstrhttp_close` waits for that. Returns
+    false if the exchange is running or being resumed: the backend
+    keeps waiting for it. Any thread. */
+bool pstrhttp__exchange_cancel(pstrhttp_ctx_t *ctx);
 
 /** The response was written (or failed); `ctx` returns to the pool. */
 void pstrhttp__exchange_done(pstrhttp_ctx_t *ctx);

@@ -31,6 +31,9 @@
     step suspended on a worker needs no second park: the connection is
     still parked, and a resume that wins the race is applied in place.
 
+    Cancellation: shutdown moves PARKED to CANCELLED
+    (`pstrhttp__exchange_cancel`); `pstrhttp_resume` then only returns
+    the context to the pool.
 */
 
 #include "backend.h"
@@ -165,11 +168,38 @@ PSTR_API void pstrhttp_resume(pstrhttp_ctx_t *ctx, int result) {
     expected = PSTRHTTP__SUSP_PARKED;
     if (PF_ATOMIC_COMPARE_EXCHANGE_STRONG(
             &ctx->suspend, &expected, PSTRHTTP__SUSP_RESUMED
-        ))
+        )) {
         backend->unpark(ctx);
+        return;
+    }
 
-    /* Otherwise the exchange wasn't suspended: a second resume is
-       ignored, as documented. */
+    /* Cancelled by shutdown: nothing is left to run. Otherwise the
+       exchange wasn't suspended: a second resume is ignored, as
+       documented. */
+    if (expected == PSTRHTTP__SUSP_CANCELLED)
+        pstrhttp__orphan_done(ctx);
+}
+
+bool pstrhttp__exchange_cancel(pstrhttp_ctx_t *ctx) {
+    pstrhttp_t *srv = ctx->srv;
+    int expected = PSTRHTTP__SUSP_PARKED;
+
+    PF_ATOMIC_STORE(&ctx->aborted, 1);
+
+    /* Counted first: the resume may come as soon as the state changes. */
+    pf_mtx_lock(&srv->poolLock);
+    srv->orphans++;
+    pf_mtx_unlock(&srv->poolLock);
+
+    if (PF_ATOMIC_COMPARE_EXCHANGE_STRONG(
+            &ctx->suspend, &expected, PSTRHTTP__SUSP_CANCELLED
+        ))
+        return true;
+
+    pf_mtx_lock(&srv->poolLock);
+    srv->orphans--;
+    pf_mtx_unlock(&srv->poolLock);
+    return false;
 }
 
 /* ------------------------------------------------------------------------ */

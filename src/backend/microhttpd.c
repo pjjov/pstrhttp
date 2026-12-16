@@ -14,7 +14,10 @@
     to a socket pair: that is async-signal-safe. Shutdown stops accepting
     (`MHD_quiesce_daemon`), waits for exchanges inside the pipeline or
     parked to finish, and stops the daemon: libmicrohttpd aborts the
-    process if a suspended connection is left when it stops.
+    process if a suspended connection is left when it stops. Past the
+    stop timeout, parked exchanges are cancelled (see
+    `pstrhttp__exchange_cancel`) and their connections resumed only to
+    be closed; steps still running, on a worker or not, are waited for.
 
     One request goes through these calls of the access handler (see the
     exchange contract in backend.h):
@@ -47,7 +50,9 @@
 #include <cpolyfill/errno.h>
 #include <cpolyfill/io.h>
 #include <cpolyfill/socket.h>
+#include <cpolyfill/time.h>
 #include <errno.h>
+#include <iter/list.h>
 #include <microhttpd.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -65,6 +70,10 @@
 /** Body bytes read and dropped after a failure before the connection is
     closed instead. */
 #define DISCARD_MAX ((size_t)64 << 10)
+
+/** Longest wait of shutdown between two looks at the stop timeout, in
+    milliseconds: a later `pstrhttp_stop` may have shortened it. */
+#define SHUTDOWN_TICK 20
 
 /** Daemon options set here, with room for the user's array. */
 #define OPTION_MAX 16
@@ -94,6 +103,7 @@ struct mhd {
     pf_cnd_t idle;
     size_t busy;
     bool closing;
+    list_t parked; /** `struct req` in REQ_PARKED, under `lock` */
 
     pf_thrd_t thread; /** Waits for `stop` after `start` */
     bool hasThread;
@@ -103,7 +113,7 @@ struct mhd {
 enum req_state {
     REQ_NEW,     /** The access handler wasn't called yet */
     REQ_RUN,     /** The pipeline runs, or waits for the final call */
-    REQ_PARKED,  /** Suspended until `unpark` */
+    REQ_PARKED,  /** Suspended until `unpark`, or cancelled */
     REQ_READING, /** Data calls go to `exchange_body` */
     REQ_DISCARD, /** The body failed: data calls are dropped */
     REQ_HELD,    /** The response waits for the final call, `ctx` is gone */
@@ -117,14 +127,20 @@ struct req {
     struct MHD_Connection *connection;
     pstrhttp_ctx_t *ctx; /** NULL before begin and after the response */
     enum req_state state;
-    bool busy;     /** Counted in `m->busy` */
-    bool bodyRead; /** RUN_BODY was returned: the final call is next */
+    bool busy;        /** Counted in `m->busy` */
+    list_node_t link; /** In `m->parked`, under `m->lock` */
+    bool cancelled;   /** Set by shutdown, under `m->lock` */
+    bool bodyRead;    /** RUN_BODY was returned: the final call is next */
     struct MHD_Response *held; /** In REQ_HELD */
     unsigned heldStatus;
     size_t discarded;
     size_t size;      /** Of this allocation */
     size_t uriLength; /** The raw target follows the struct */
 };
+
+typedef list(struct req, link) req_list;
+
+static req_list parked(struct mhd *m) { return (req_list)&m->parked; }
 
 static char *req_uri(struct req *r) { return (char *)(r + 1); }
 
@@ -370,8 +386,27 @@ static enum MHD_Result access_handler(
         pstrhttp__exchange_body(r->ctx, NULL, 0);
         return drive(r);
 
+    case REQ_PARKED: {
+        struct mhd *m = r->m;
+        bool cancelled;
+
+        pf_mtx_lock(&m->lock);
+        cancelled = r->cancelled;
+        if (!cancelled)
+            listremove(parked(m), r);
+        pf_mtx_unlock(&m->lock);
+
+        if (cancelled) {
+            /* The context is the user's until `pstrhttp_resume`. */
+            r->ctx = NULL;
+            r->state = REQ_FAILED;
+            busy_leave(r);
+            return MHD_NO;
+        }
+        return drive(r);
+    }
+
     case REQ_DISCARD:
-    case REQ_PARKED:
         return drive(r);
 
     case REQ_HELD: {
@@ -528,10 +563,15 @@ static int mhd_send(pstrhttp_ctx_t *ctx) {
 
 static int mhd_park(pstrhttp_ctx_t *ctx) {
     struct req *r = ctx->conn;
+    struct mhd *m = r->m;
 
     /* Called from the access handler, as libmicrohttpd requires. */
     MHD_suspend_connection(r->connection);
     r->state = REQ_PARKED;
+
+    pf_mtx_lock(&m->lock);
+    listpush(parked(m), r);
+    pf_mtx_unlock(&m->lock);
     return 0;
 }
 
@@ -769,6 +809,7 @@ static int mhd_create(pstrhttp_t *srv) {
 
     m->srv = srv;
     m->listen = m->wake[0] = m->wake[1] = PF_SOCKET_INVALID;
+    listinit(struct req, link, &m->parked);
     if (pf_mtx_init(&m->lock, pf_mtx_plain) != pf_thrd_success) {
         pstrhttp__free(srv, m, sizeof(*m));
         return ENOMEM;
@@ -841,17 +882,69 @@ static void wait_stop(struct mhd *m) {
     }
 }
 
+/* Cancels the parked exchanges that can be, with `m->lock` held. Their
+   connections are resumed without the lock: libmicrohttpd's own lock may
+   be held while it calls `completed`, which takes ours. */
+static void cancel_parked(struct mhd *m) {
+    list_t storage = LIST_INIT;
+    req_list cancelled = listinit(struct req, link, &storage);
+    struct req *r;
+
+    LISTFOREACH_SAFE(parked(m), it) {
+        if (pstrhttp__exchange_cancel(it->ctx)) {
+            listremove(parked(m), it);
+            it->cancelled = true;
+            listpush(cancelled, it);
+        }
+    }
+    if (listisempty(cancelled))
+        return;
+
+    pf_mtx_unlock(&m->lock);
+    /* Unlinked before the resume: then the access handler owns `r`. */
+    while ((r = listshift(cancelled)))
+        MHD_resume_connection(r->connection);
+    pf_mtx_lock(&m->lock);
+}
+
+static int64_t now_ms(void) {
+    struct timespec ts;
+
+    pf_clock_gettime(PF_CLOCK_MONOTONIC, &ts);
+    return pf_timespec_to_ns(ts) / 1000000;
+}
+
 static void shutdown_daemon(struct mhd *m) {
+    int64_t start = now_ms();
+
     /* Stop accepting; the listening socket stays ours. */
     MHD_quiesce_daemon(m->daemon);
 
     /* Let parked exchanges and running steps finish, and keep the others
-       from starting again: they get their connection closed.
-       TODO(M4): cancel after the stop timeout. */
+       from starting again: they get their connection closed. Past the
+       timeout, parked exchanges are cancelled; until they all are, the
+       next tick tries again. */
     pf_mtx_lock(&m->lock);
     m->closing = true;
-    while (m->busy)
-        pf_cnd_wait(&m->idle, &m->lock);
+    while (m->busy) {
+        unsigned timeout = pstrhttp__stop_timeout(m->srv);
+        int64_t left = timeout == PSTRHTTP__NO_STOP
+            ? SHUTDOWN_TICK
+            : start + (int64_t)timeout - now_ms();
+        struct timespec deadline;
+
+        if (left <= 0) {
+            cancel_parked(m);
+            if (!m->busy)
+                break;
+            left = SHUTDOWN_TICK;
+        }
+        if (left > SHUTDOWN_TICK)
+            left = SHUTDOWN_TICK;
+
+        pf_deadline_ns(&deadline, left * 1000000);
+        pf_cnd_timedwait(&m->idle, &m->lock, &deadline);
+    }
     pf_mtx_unlock(&m->lock);
 
     MHD_stop_daemon(m->daemon);

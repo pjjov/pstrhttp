@@ -602,20 +602,29 @@ static int test_suspend(int seed, int i) {
 
 struct closer {
     pstrhttp_t *srv;
+    unsigned timeoutMs;
     PF_ATOMIC(int) done;
 };
 
 static int close_thread(void *arg) {
     struct closer *cl = arg;
 
-    pstrhttp_stop(cl->srv, 0);
+    pstrhttp_stop(cl->srv, cl->timeoutMs);
     pstrhttp_close(cl->srv);
     PF_ATOMIC_STORE(&cl->done, 1);
     return 0;
 }
 
-static int test_close_waits_for_parked(int seed, int i) {
-    struct closer cl = { 0 };
+/* Parks `GET /slow` on a new connection. */
+static pstrhttp_ctx_t *park_slow(struct client *c, int port) {
+    if (client_open(c, port)
+        || client_send(c, "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n"))
+        return NULL;
+    return wait_parked();
+}
+
+static int test_stop_graceful(int seed, int i) {
+    struct closer cl = { .timeoutMs = 60000 };
     struct client c;
     struct reply r;
     pstrhttp_ctx_t *ctx;
@@ -626,12 +635,7 @@ static int test_close_waits_for_parked(int seed, int i) {
 
     cl.srv = start_app(&port);
     PF_ASSERT_ALWAYS_NOT_NULL(cl.srv);
-
-    PF_ASSERT_ALWAYS_EQ(client_open(&c, port), 0);
-    PF_ASSERT_ALWAYS_EQ(
-        client_send(&c, "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n"), 0
-    );
-    ctx = wait_parked();
+    ctx = park_slow(&c, port);
     PF_ASSERT_ALWAYS_NOT_NULL(ctx);
 
     PF_ASSERT_ALWAYS_EQ(
@@ -639,12 +643,47 @@ static int test_close_waits_for_parked(int seed, int i) {
     );
     sleep_ms(50);
     PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&cl.done), 0);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_aborted(ctx), 0);
 
-    /* The parked exchange still completes, then the server is gone. */
+    /* Within the timeout the parked exchange completes normally. */
     pstrhttp_resume(ctx, pstrhttp_send(ctx, 200, NULL, "bye", 3));
     PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
     PF_ASSERT_ALWAYS_STR_EQ(r.body, "bye");
 
+    pf_thrd_join(thread, NULL);
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&cl.done), 1);
+    client_close(&c);
+    return PF_TEST_PASS;
+}
+
+static int test_stop_cancels_parked(int seed, int i) {
+    struct closer cl = { .timeoutMs = 0 };
+    struct client c;
+    struct reply r;
+    pstrhttp_ctx_t *ctx;
+    pf_thrd_t thread;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    cl.srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(cl.srv);
+    ctx = park_slow(&c, port);
+    PF_ASSERT_ALWAYS_NOT_NULL(ctx);
+
+    PF_ASSERT_ALWAYS_EQ(
+        pf_thrd_create(&thread, close_thread, &cl), pf_thrd_success
+    );
+
+    /* The connection is closed without a response, the exchange is
+       aborted, and close waits for the resume the context is owed. */
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), -1);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_aborted(ctx), 1);
+    sleep_ms(50);
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&cl.done), 0);
+
+    /* The context still works until then. */
+    pstrhttp_resume(ctx, pstrhttp_send(ctx, 200, NULL, "late", 4));
     pf_thrd_join(thread, NULL);
     PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&cl.done), 1);
     client_close(&c);
@@ -698,6 +737,43 @@ static int test_run_stop(int seed, int i) {
     pf_thrd_join(thread, NULL);
     PF_ASSERT_ALWAYS_EQ(rn.result, 0);
     pstrhttp_close(rn.srv);
+    return PF_TEST_PASS;
+}
+
+static int test_stop_timeout(int seed, int i) {
+    struct pstrhttp_opt opt;
+    struct runner rn = { 0 };
+    struct client c;
+    struct reply r;
+    pstrhttp_ctx_t *ctx;
+    pf_thrd_t thread;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    base_options(&opt);
+    rn.srv = pstrhttp_open(&opt);
+    PF_ASSERT_ALWAYS_NOT_NULL(rn.srv);
+    PF_ASSERT_ALWAYS_EQ(
+        pf_thrd_create(&thread, run_thread, &rn), pf_thrd_success
+    );
+    ctx = park_slow(&c, pstrhttp_port(rn.srv));
+    PF_ASSERT_ALWAYS_NOT_NULL(ctx);
+
+    /* A long timeout keeps the exchange; a second stop shortens it. */
+    pstrhttp_stop(rn.srv, 60000);
+    sleep_ms(50);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_aborted(ctx), 0);
+    pstrhttp_stop(rn.srv, 0);
+
+    /* Run returns once the connection is cancelled, before the resume. */
+    pf_thrd_join(thread, NULL);
+    PF_ASSERT_ALWAYS_EQ(rn.result, 0);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_aborted(ctx), 1);
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), -1);
+
+    pstrhttp_resume(ctx, PSTRHTTP_NEXT);
+    pstrhttp_close(rn.srv);
+    client_close(&c);
     return PF_TEST_PASS;
 }
 
@@ -783,6 +859,15 @@ static int test_workers(int seed, int i) {
     PF_ASSERT_ALWAYS_STR_EQ(r.body, "body");
     client_close(&c);
 
+    /* Cancelled while suspended on a worker. */
+    ctx = park_slow(&c, port);
+    PF_ASSERT_ALWAYS_NOT_NULL(ctx);
+    pstrhttp_stop(srv, 0);
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), -1);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_aborted(ctx), 1);
+    pstrhttp_resume(ctx, PSTRHTTP_NEXT);
+    client_close(&c);
+
     pstrhttp_close(srv);
     return PF_TEST_PASS;
 }
@@ -865,8 +950,10 @@ const pf_test_t microhttpd_tests[] = {
     { test_bodies, "bodies" },
     { test_keep_alive_and_head, "keep_alive_and_head" },
     { test_suspend, "suspend" },
-    { test_close_waits_for_parked, "close_waits_for_parked" },
+    { test_stop_graceful, "stop_graceful" },
+    { test_stop_cancels_parked, "stop_cancels_parked" },
     { test_run_stop, "run_stop" },
+    { test_stop_timeout, "stop_timeout" },
     { test_workers, "workers" },
     { test_user_socket, "user_socket" },
     { test_options, "options" },

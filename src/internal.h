@@ -24,12 +24,16 @@
 #include <iter/channel.h>
 #include <iter/dict.h>
 #include <iter/vec.h>
+#include <limits.h>
 #include <pstring/format.h>
 #include <pstring/transform.h>
 #include <stdbool.h>
 
 struct pstrhttp__backend;
 struct pstrhttp__rnode;
+
+/** `srv->stopTimeout` before `pstrhttp_stop`. */
+#define PSTRHTTP__NO_STOP UINT_MAX
 
 /** Default limit of buffered request bodies. */
 #define PSTRHTTP__DEFAULT_MAX_BODY ((size_t)1 << 20)
@@ -169,15 +173,22 @@ struct pstrhttp_t {
     const struct pstrhttp__backend *backend;
     void *backendData;
 
-    /* Idle contexts, see ctx.c. */
+    /* Idle contexts, see ctx.c, and cancelled exchanges still waiting
+       for `pstrhttp_resume` (`orphans`), which `close` waits for. */
     pf_mtx_t poolLock;
+    pf_cnd_t orphanCond;
     pstrhttp_ctx_t *pool;
     size_t poolSize;
+    size_t orphans;
 
     /* Worker pool (worker.c), only with `opt.workers > 0`. */
     channel(pstrhttp_ctx_t *) work;
     pf_thrd_t *workers;
     size_t workerCount;
+
+    /** Smallest timeout given to `pstrhttp_stop`, `PSTRHTTP__NO_STOP`
+        until then. Lock-free, so `pstrhttp_stop` is async-signal-safe. */
+    PF_ATOMIC(unsigned) stopTimeout;
 
     /* Generated request IDs: a random base and a counter. */
     uint64_t idBase;
@@ -210,6 +221,9 @@ enum pstrhttp__suspend {
     PSTRHTTP__SUSP_SET,     /** `pstrhttp_suspend` called, step running */
     PSTRHTTP__SUSP_PARKED,  /** The backend parked the connection */
     PSTRHTTP__SUSP_RESUMED, /** `pstrhttp_resume` stored the result */
+    /** Shutdown gave up on the parked exchange: the connection is gone
+        and `pstrhttp_resume` returns the context to the pool. */
+    PSTRHTTP__SUSP_CANCELLED,
 };
 
 struct pstrhttp_ctx_t {
@@ -384,6 +398,13 @@ int pstrhttp__path_normalize(
 /** Frees the idle contexts of a server. */
 void pstrhttp__pool_free(pstrhttp_t *srv);
 
+/** Returns a cancelled context to the pool, see
+    `pstrhttp__exchange_cancel`. Called by `pstrhttp_resume`. */
+void pstrhttp__orphan_done(pstrhttp_ctx_t *ctx);
+
+/** Waits until every cancelled context was resumed. */
+void pstrhttp__orphans_wait(pstrhttp_t *srv);
+
 /** Returns the arena of a context. */
 static inline allocator_t *pstrhttp__ctx_arena(pstrhttp_ctx_t *ctx) {
     return &ctx->aligned.alloc;
@@ -433,6 +454,12 @@ void pstrhttp__fail_errno(pstrhttp_ctx_t *ctx, int errnum);
 
 /** Replaces the response with the default rendering of the failure. */
 void pstrhttp__render_error(pstrhttp_ctx_t *ctx);
+
+/** Returns the timeout of the first `pstrhttp_stop`, the smallest if
+    there were several, or `PSTRHTTP__NO_STOP`. */
+static inline unsigned pstrhttp__stop_timeout(pstrhttp_t *srv) {
+    return PF_ATOMIC_LOAD(&srv->stopTimeout);
+}
 
 /* Workers (worker.c) */
 

@@ -170,6 +170,12 @@ int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
         deallocate(allocator, srv, sizeof(*srv));
         return ENOMEM;
     }
+    if (pf_cnd_init(&srv->orphanCond) != pf_thrd_success) {
+        pf_mtx_destroy(&srv->poolLock);
+        deallocate(allocator, srv, sizeof(*srv));
+        return ENOMEM;
+    }
+    PF_ATOMIC_STORE(&srv->stopTimeout, PSTRHTTP__NO_STOP);
 
     srv->opt = *opt;
     srv->allocator = allocator;
@@ -220,8 +226,11 @@ int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
 void pstrhttp__destroy(pstrhttp_t *srv) {
     allocator_t *allocator = srv->allocator;
 
+    /* Cancelled exchanges hold contexts until the user resumes them. */
+    pstrhttp__orphans_wait(srv);
     pstrhttp__workers_stop(srv);
     pstrhttp__pool_free(srv);
+    pf_cnd_destroy(&srv->orphanCond);
     pf_mtx_destroy(&srv->poolLock);
     pstrhttp__tree_free(srv);
     arena_allocator_free(&srv->arena);
@@ -293,11 +302,23 @@ PSTR_API int pstrhttp_start(pstrhttp_t *srv) {
 }
 
 PSTR_API void pstrhttp_stop(pstrhttp_t *srv, unsigned timeoutMs) {
-    /* TODO(M4): graceful shutdown with `timeoutMs`. */
-    (void)timeoutMs;
+    unsigned current;
 
-    if (srv)
-        srv->backend->stop(srv);
+    /* Async-signal-safe: a lock-free atomic and the backend's wake. The
+       smallest timeout wins, so a second stop can shorten the wait. */
+    if (!srv || !srv->backend)
+        return;
+
+    if (timeoutMs == PSTRHTTP__NO_STOP)
+        timeoutMs--;
+    current = PF_ATOMIC_LOAD(&srv->stopTimeout);
+    while (timeoutMs < current
+           && !PF_ATOMIC_COMPARE_EXCHANGE_WEAK(
+               &srv->stopTimeout, &current, timeoutMs
+           ))
+        ;
+
+    srv->backend->stop(srv);
 }
 
 PSTR_API void pstrhttp_close(pstrhttp_t *srv) {
@@ -305,7 +326,11 @@ PSTR_API void pstrhttp_close(pstrhttp_t *srv) {
         return;
 
     if (srv->state == PSTRHTTP__RUNNING) {
-        srv->backend->stop(srv);
+        /* Without an earlier stop, parked exchanges are cancelled. */
+        if (pstrhttp__stop_timeout(srv) == PSTRHTTP__NO_STOP)
+            pstrhttp_stop(srv, 0);
+        else
+            srv->backend->stop(srv);
         srv->backend->join(srv);
     }
 

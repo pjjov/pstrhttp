@@ -339,6 +339,24 @@ void pstrhttp__exchange_done(pstrhttp_ctx_t *ctx) {
     ctx_put(ctx);
 }
 
+void pstrhttp__orphan_done(pstrhttp_ctx_t *ctx) {
+    pstrhttp_t *srv = ctx->srv;
+
+    ctx_put(ctx);
+
+    pf_mtx_lock(&srv->poolLock);
+    if (--srv->orphans == 0)
+        pf_cnd_broadcast(&srv->orphanCond);
+    pf_mtx_unlock(&srv->poolLock);
+}
+
+void pstrhttp__orphans_wait(pstrhttp_t *srv) {
+    pf_mtx_lock(&srv->poolLock);
+    while (srv->orphans)
+        pf_cnd_wait(&srv->orphanCond, &srv->poolLock);
+    pf_mtx_unlock(&srv->poolLock);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Context accessors                                                        */
 /* ------------------------------------------------------------------------ */

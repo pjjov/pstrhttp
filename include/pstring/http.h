@@ -276,14 +276,22 @@ PSTR_API int pstrhttp_run(pstrhttp_t *srv);
 PSTR_API int pstrhttp_start(pstrhttp_t *srv);
 
 /** Stops accepting connections and lets exchanges in progress finish for
-    up to `timeoutMs`, then cancels the rest. Doesn't wait: `pstrhttp_run`
-    returns, or `pstrhttp_close` waits, until shutdown is complete.
+    up to `timeoutMs`, then cancels the rest: suspended exchanges are
+    aborted (`pstrhttp_aborted`) and their connections closed without a
+    response. Steps that are running can't be interrupted; they are
+    aborted too and waited for. Doesn't wait: `pstrhttp_run` returns, or
+    `pstrhttp_close` waits, until shutdown is complete. Calling it again
+    can shorten the timeout, never lengthen it.
     Callable from any thread and from a signal handler.
 */
 PSTR_API void pstrhttp_stop(pstrhttp_t *srv, unsigned timeoutMs);
 
 /** Stops the server if needed and waits for it, calls the destructors of
-    attached values and frees the server.
+    attached values and frees the server. Without an earlier
+    `pstrhttp_stop` it stops with a timeout of 0. Cancelled exchanges
+    still get their `pstrhttp_resume`, so this also waits until every one
+    of them was resumed: don't resume from a thread that waits for
+    `pstrhttp_close` to return.
 */
 PSTR_API void pstrhttp_close(pstrhttp_t *srv);
 
@@ -545,8 +553,12 @@ PSTR_API const pstring_t *pstrhttp_body(pstrhttp_ctx_t *ctx);
 /** Returns the token of an `Authorization: Bearer` header, or NULL. */
 PSTR_API const pstring_t *pstrhttp_bearer(pstrhttp_ctx_t *ctx);
 
-/** Returns non-zero if the client has disconnected. Long handlers and
-    deferred work should check it and stop early.
+/** Returns non-zero if the client has disconnected, or shutdown gave up
+    on the exchange (see `pstrhttp_stop`). Long handlers and deferred work
+    should check it and stop early. A suspended exchange still needs its
+    `pstrhttp_resume`, but nothing more runs and nothing is sent.
+    A backend may only notice a disconnection once the exchange runs
+    again: libmicrohttpd doesn't watch suspended connections.
 */
 PSTR_API int pstrhttp_aborted(pstrhttp_ctx_t *ctx);
 
@@ -677,8 +689,9 @@ PSTR_API int pstrhttp_suspend(pstrhttp_ctx_t *ctx);
 
 /** Resumes a suspended exchange with the result the suspended step would
     have returned, and the pipeline continues on a server thread.
-    Callable from any thread, once per suspension. Never fails and never
-    allocates, so it is safe on error paths.
+    Callable from any thread, once per suspension, also after the
+    exchange was cancelled by shutdown (then it only releases `ctx`).
+    Never fails and never allocates, so it is safe on error paths.
 */
 PSTR_API void pstrhttp_resume(pstrhttp_ctx_t *ctx, int result);
 

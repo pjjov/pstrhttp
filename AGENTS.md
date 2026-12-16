@@ -34,7 +34,7 @@ src/ctx.c                       context pool, exchange begin/body/done, values,
 src/request.c                   request accessors, query and cookie parsers
 src/response.c                  status, headers, body, redirects, cookies
 src/pipeline.c                  resumable pipeline, errors, suspend/resume,
-                                worker offload
+                                worker offload, cancellation
 src/worker.c                    worker pool (`opt.workers` threads, `channel`)
 src/backend/<name>.c            one file per backend (dispatch = in-process tests,
                                 microhttpd = libmicrohttpd >= 1.0)
@@ -117,6 +117,11 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
   connection: the pipeline yields back (`unpark`) before either.
   Workers never wait on the work channel or the backend, so a full
   channel can't deadlock.
+- A suspended context belongs to the user until `pstrhttp_resume`, even
+  after shutdown cancelled it (`pstrhttp__exchange_cancel`): it is never
+  freed before that resume, and `pstrhttp_close` waits for it.
+- `pstrhttp_stop` only touches lock-free atomics and the backend's
+  async-signal-safe wake.
 - Core code never includes a backend library header. Backend-specific
   code lives in `src/backend/<name>.c` and `include/pstring/http/<name>.h`.
 - Parsers (request line, headers, query, cookies, multipart, WebSocket
