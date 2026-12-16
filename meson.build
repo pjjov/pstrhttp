@@ -121,6 +121,10 @@ if get_option('tests')
     subdir('tests')
 endif
 
+if get_option('fuzz')
+    subdir('fuzz')
+endif
+
 summary(
     {
         'libmicrohttpd': microhttpd_dep.found(),

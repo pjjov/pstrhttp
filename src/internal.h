@@ -30,6 +30,7 @@
 #include <stdbool.h>
 
 struct pstrhttp__backend;
+struct pstrhttp__mp;
 struct pstrhttp__rnode;
 
 /** `srv->stopTimeout` before `pstrhttp_stop`. */
@@ -260,9 +261,10 @@ struct pstrhttp_ctx_t {
     bool hasLength; /** `Content-Length` was sent */
     uint64_t contentLength;
     uint64_t received;
-    uint64_t bodyLimit; /** Of the current route and body mode */
-    int bodyError;      /** Failure while reading, raised at BODY */
-    pstring_t body;     /** Buffered body, owned, arena allocator */
+    uint64_t bodyLimit;      /** Of the current route and body mode */
+    int bodyError;           /** Failure while reading, raised at BODY */
+    struct pstrhttp__mp *mp; /** Multipart parser, in the arena */
+    pstring_t body;          /** Buffered body, owned, arena allocator */
 
     /* Response. */
     int status;

@@ -10,6 +10,7 @@
 
 #include "backend.h"
 #include "internal.h"
+#include "multipart.h"
 
 #include <errno.h>
 #include <stdarg.h>
@@ -315,6 +316,11 @@ int pstrhttp__exchange_body(
         ctx->input = PSTRHTTP__INPUT_DONE;
         if (node->bodyMode == PSTRHTTP__BODY_STREAM)
             rc = ((pstrhttp_data_fn *)node->bodyFn)(ctx, NULL, 0);
+        else if (node->bodyMode == PSTRHTTP__BODY_MULTIPART) {
+            rc = pstrhttp__mp_finish(ctx->mp);
+            if (!rc)
+                rc = ((pstrhttp_part_fn *)node->bodyFn)(ctx, NULL, NULL, 0);
+        }
         return rc ? body_failed(ctx, rc > 0 ? rc : EINVAL) : 0;
     }
 
@@ -324,6 +330,8 @@ int pstrhttp__exchange_body(
 
     if (node->bodyMode == PSTRHTTP__BODY_STREAM)
         rc = ((pstrhttp_data_fn *)node->bodyFn)(ctx, data, length);
+    else if (node->bodyMode == PSTRHTTP__BODY_MULTIPART)
+        rc = pstrhttp__mp_feed(ctx->mp, data, length);
     else if (pstrcatb(&ctx->body, data, length))
         rc = ENOMEM;
 

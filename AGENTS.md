@@ -36,6 +36,7 @@ src/response.c                  status, headers, body, redirects, cookies
 src/pipeline.c                  resumable pipeline, errors, suspend/resume,
                                 worker offload, cancellation
 src/worker.c                    worker pool (`opt.workers` threads, `channel`)
+src/multipart.{c,h}             streaming multipart/form-data parser
 src/backend/<name>.c            one file per backend (dispatch = in-process tests,
                                 microhttpd = libmicrohttpd >= 1.0)
 src/backend/stub.c              placeholders until a backend is implemented
@@ -43,6 +44,7 @@ src/json.c                      built only with the `json` option
 tests/main.c, tests/tests.h     test runner; one `<file>_tests[]` per suite
 tests/<area>.c                  unit tests, linked against private symbols
 tests/headers.{c,cpp}           public headers compile as C and C++
+fuzz/<parser>.c, fuzz/corpus/   libFuzzer targets and seed inputs
 subprojects/*.wrap              pinned dependency versions
 ```
 
@@ -54,7 +56,15 @@ meson compile -C build
 meson test -C build --print-errorlogs
 meson setup build-asan -Db_sanitize=address,undefined   # memory checks
 meson setup build-tsan -Db_sanitize=thread               # threading checks
+CC=clang meson setup build-fuzz -Dfuzz=true -Dtests=false \
+    -Ddefault_library=static -Db_lundef=false -Db_sanitize=address,undefined
+./build-fuzz/fuzz/fuzz-multipart -max_total_time=120 fuzz/corpus/multipart
 ```
+
+Fuzz targets compile the parser they test directly (coverage only where
+it matters) and check a property besides not crashing: the multipart one
+parses each input whole and in chunks and compares the events. Run a
+target after changing its parser; add crashing inputs to the corpus.
 
 Backends and JSON are meson features (`-Dmicrohttpd=enabled`, `-Dlws=`,
 `-Dfastcgi=`, `-Dhttp1=disabled`, `-Djson=`). Backend options structs

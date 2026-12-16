@@ -17,6 +17,7 @@ tests = executable(
     'helpers.c',
     'lifecycle.c',
     'microhttpd.c',
+    'multipart.c',
     'path.c',
     'pipeline.c',
     'request.c',

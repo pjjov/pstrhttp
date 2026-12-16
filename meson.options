@@ -13,3 +13,5 @@ option('json', type: 'feature', value: 'auto',
     description: 'Build the JSON helpers (pstring/http/json.h) over pstring-serde')
 option('tests', type: 'boolean', value: true,
     description: 'Build the test suite')
+option('fuzz', type: 'boolean', value: false,
+    description: 'Build libFuzzer targets (clang only, see fuzz/)')

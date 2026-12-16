@@ -173,6 +173,8 @@ typedef void(pstrhttp_log_fn)(void *user, int level, const char *message);
 /** Receives a streamed request body in chunks.
     Called with `length == 0` once the body is complete, before the handler.
     Returns `0`, or an errno code to fail the exchange.
+    Body callbacks run on the thread reading the request, an I/O thread
+    even with `workers`, so they must not block.
 */
 typedef int(pstrhttp_data_fn)(
     pstrhttp_ctx_t *ctx, const char *data, size_t length
@@ -186,8 +188,11 @@ struct pstrhttp_part {
 };
 
 /** Receives a `multipart/form-data` body in chunks.
-    Called one or more times per part, then with `part == NULL` at the end.
-    Returns `0`, or an errno code to fail the exchange.
+    For each part, called with its data in chunks of any size
+    (`length > 0`), then once with `length == 0`; `part` and its strings
+    stay valid until that call returns. After the last part, called with
+    `part == NULL`, before the handler. Returns `0`, or an errno code to
+    fail the exchange. Runs on an I/O thread, like `pstrhttp_data_fn`.
 */
 typedef int(pstrhttp_part_fn)(
     pstrhttp_ctx_t *ctx,
@@ -387,7 +392,9 @@ PSTR_API int pstrhttp_body_stream(
 );
 
 /** Makes a route parse `multipart/form-data` bodies into `fn`, up to
-    `limit` bytes in total. Other content types are rejected (415).
+    `limit` bytes in total. Other content types are rejected (415), and
+    malformed bodies or boundaries with 400. Part headers are limited to
+    8 KiB; only `Content-Disposition` and `Content-Type` are kept.
 */
 PSTR_API int pstrhttp_body_multipart(
     pstrhttp_node_t *route, pstrhttp_part_fn *fn, size_t limit

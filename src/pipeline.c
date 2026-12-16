@@ -38,7 +38,9 @@
 
 #include "backend.h"
 #include "internal.h"
+#include "multipart.h"
 
+#include <cpolyfill/errno.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -376,6 +378,44 @@ static int next_hook(
     return call(ctx, vecget(hooks, ctx->index)) ? 1 : 0;
 }
 
+/* Passes multipart parts to the route's callback. */
+static int part_cb(
+    void *user, const struct pstrhttp_part *part, const char *data, size_t n
+) {
+    pstrhttp_ctx_t *ctx = user;
+    pstrhttp_part_fn *fn = (pstrhttp_part_fn *)ctx->route->node->bodyFn;
+    int rc = fn(ctx, part, data, n);
+
+    return rc > 0 ? rc : rc < 0 ? EINVAL : 0;
+}
+
+/* Prepares the multipart parser from `Content-Type`. Returns 0, or
+   records the failure (415 or 400). */
+static int multipart_begin(pstrhttp_ctx_t *ctx) {
+    const pstring_t *type = pstrhttp_header(ctx, "Content-Type", 0);
+    int rc;
+
+    ctx->mp = allocate(pstrhttp__ctx_arena(ctx), sizeof(*ctx->mp));
+    if (!ctx->mp) {
+        pstrhttp__fail_errno(ctx, ENOMEM);
+        return ENOMEM;
+    }
+
+    rc = pstrhttp__mp_init(
+        ctx->mp,
+        type ? pstrbuf(type) : NULL,
+        type ? pstrlen(type) : 0,
+        pstrhttp__ctx_arena(ctx),
+        part_cb,
+        ctx
+    );
+    if (rc == ENOTSUP)
+        throwf(ctx, 415, "Expected multipart/form-data");
+    else if (rc)
+        throwf(ctx, 400, "Invalid multipart boundary");
+    return rc;
+}
+
 /* BODY: decides how the body is read. Returns true if it is needed. */
 static bool body_stage(pstrhttp_ctx_t *ctx) {
     const pstrhttp_node_t *node = ctx->route->node;
@@ -391,17 +431,16 @@ static bool body_stage(pstrhttp_ctx_t *ctx) {
             ? ctx->route->bodyLimit
             : node->bodyStreamLimit;
 
-        if (node->bodyMode == PSTRHTTP__BODY_MULTIPART) {
-            /* TODO(M5): streaming multipart parser. */
+        if (ctx->hasLength && ctx->contentLength > limit) {
             ctx->input = PSTRHTTP__INPUT_DISCARD;
-            throwf(ctx, 501, "Multipart bodies are not supported yet");
+            throwf(ctx, 413, NULL);
             enter_error(ctx, SIZE_MAX, 0);
             return false;
         }
 
-        if (ctx->hasLength && ctx->contentLength > limit) {
+        if (node->bodyMode == PSTRHTTP__BODY_MULTIPART
+            && multipart_begin(ctx)) {
             ctx->input = PSTRHTTP__INPUT_DISCARD;
-            throwf(ctx, 413, NULL);
             enter_error(ctx, SIZE_MAX, 0);
             return false;
         }
@@ -419,6 +458,8 @@ static bool body_stage(pstrhttp_ctx_t *ctx) {
     case PSTRHTTP__INPUT_DISCARD:
         if (ctx->bodyError == EMSGSIZE)
             throwf(ctx, 413, NULL);
+        else if (ctx->bodyError == EBADMSG)
+            throwf(ctx, 400, "Malformed multipart body");
         else
             pstrhttp__fail_errno(ctx, ctx->bodyError);
         enter_error(ctx, SIZE_MAX, 0);

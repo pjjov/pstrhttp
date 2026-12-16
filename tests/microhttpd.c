@@ -14,7 +14,9 @@
 #include <cpolyfill/socket.h>
 #include <cpolyfill/threads.h>
 #include <errno.h>
+#include <pstring/format.h>
 #include <pstring/http.h>
+#include <pstring/transform.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -293,6 +295,26 @@ static int native(pstrhttp_ctx_t *ctx) {
 #endif
 }
 
+static int upload_part(
+    pstrhttp_ctx_t *ctx,
+    const struct pstrhttp_part *part,
+    const char *data,
+    size_t length
+) {
+    pstring_t *out = pstrhttp_res_body(ctx);
+
+    if (!part)
+        return 0;
+    if (length == 0)
+        return pstrfmt(out, "=%P;", part->name) ? ENOMEM : 0;
+    return pstrcatb(out, data, length) ? ENOMEM : 0;
+}
+
+static int uploaded(pstrhttp_ctx_t *ctx) {
+    pstrhttp_status(ctx, 200);
+    return PSTRHTTP_END;
+}
+
 static int init_app(pstrhttp_node_t *root, void *user) {
     pstrhttp_node_t *small, *held;
     (void)user;
@@ -302,6 +324,11 @@ static int init_app(pstrhttp_node_t *root, void *user) {
     pstrhttp_route(root, PSTRHTTP_GET, "/info", info);
     pstrhttp_route(root, PSTRHTTP_GET, "/slow", slow);
     pstrhttp_route(root, PSTRHTTP_GET, "/native", native);
+    pstrhttp_body_multipart(
+        pstrhttp_route(root, PSTRHTTP_POST, "/upload", uploaded),
+        upload_part,
+        1 << 16
+    );
 
     small = pstrhttp_group(root, "/small");
     pstrhttp_body_limit(small, 8);
@@ -492,6 +519,67 @@ static int test_bodies(int seed, int i) {
         0
     );
     PF_ASSERT_ALWAYS_EQ(r.status, 413);
+
+    pstrhttp_close(srv);
+    return PF_TEST_PASS;
+}
+
+static int test_multipart(int seed, int i) {
+    /* Chunks split the delimiter and the headers. */
+    static const char *const pieces[] = {
+        "--B0\r\nContent-Disposition: form-da",
+        "ta; name=a\r\n\r\nfirst\r\n--B",
+        "0\r\n",
+        "Content-Disposition: form-data; name=b\r\n\r\n\r\n",
+        "second\r\n--B0--\r\n",
+    };
+    struct client c;
+    struct reply r;
+    pstrhttp_t *srv;
+    char chunk[128];
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+    PF_ASSERT_ALWAYS_EQ(client_open(&c, port), 0);
+
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(
+            &c,
+            "POST /upload HTTP/1.1\r\nHost: x\r\n"
+            "Content-Type: multipart/form-data; boundary=B0\r\n"
+            "Transfer-Encoding: chunked\r\n\r\n"
+        ),
+        0
+    );
+    /* The pauses make separate reads, so the parser gets pieces. */
+    for (size_t k = 0; k < sizeof(pieces) / sizeof(*pieces); k++) {
+        snprintf(
+            chunk, sizeof(chunk), "%zx\r\n%s\r\n", strlen(pieces[k]), pieces[k]
+        );
+        PF_ASSERT_ALWAYS_EQ(client_send(&c, chunk), 0);
+        sleep_ms(5);
+    }
+    PF_ASSERT_ALWAYS_EQ(client_send(&c, "0\r\n\r\n"), 0);
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "first=a;\r\nsecond=b;");
+
+    /* Malformed: 400, and the connection stays usable or closes. */
+    client_close(&c);
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(
+            port,
+            "POST /upload HTTP/1.1\r\nHost: x\r\n"
+            "Content-Type: multipart/form-data; boundary=B0\r\n"
+            "Content-Length: 8\r\n\r\n--B0junk",
+            &r
+        ),
+        0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 400);
 
     pstrhttp_close(srv);
     return PF_TEST_PASS;
@@ -948,6 +1036,7 @@ const pf_test_t microhttpd_tests[] = {
     { test_get, "get" },
     { test_errors, "errors" },
     { test_bodies, "bodies" },
+    { test_multipart, "multipart" },
     { test_keep_alive_and_head, "keep_alive_and_head" },
     { test_suspend, "suspend" },
     { test_stop_graceful, "stop_graceful" },
