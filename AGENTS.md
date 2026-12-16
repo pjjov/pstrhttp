@@ -40,6 +40,8 @@ src/multipart.{c,h}             streaming multipart/form-data parser
 src/file.c                      send_fd/send_file: validators, conditionals,
                                 ranges, MIME table
 src/static.c                    static file trees (dotfiles, symlinks, index)
+src/stream.c                    streamed responses: queue, back-pressure,
+                                SSE, sleep/kick handshake with the backend
 src/backend/<name>.c            one file per backend (dispatch = in-process tests,
                                 microhttpd = libmicrohttpd >= 1.0)
 src/backend/stub.c              placeholders until a backend is implemented
@@ -133,6 +135,12 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
 - A suspended context belongs to the user until `pstrhttp_resume`, even
   after shutdown cancelled it (`pstrhttp__exchange_cancel`): it is never
   freed before that resume, and `pstrhttp_close` waits for it.
+- A context with a stream lives until both the backend's
+  `exchange_done` and `pstrhttp_stream_end` (two references, see
+  `src/stream.c`). A backend parks the connection before the stream goes
+  to sleep, and `kick` only ever hits a sleeping (parked) one. Shutdown
+  closes streams with atomics only and never calls user code under a
+  backend lock.
 - `pstrhttp_stop` only touches lock-free atomics and the backend's
   async-signal-safe wake.
 - Core code never includes a backend library header. Backend-specific

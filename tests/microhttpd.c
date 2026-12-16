@@ -226,6 +226,78 @@ static void sleep_ms(long ms) {
     );
 }
 
+static void consume(struct client *c, size_t n) {
+    memmove(c->buf, c->buf + n, c->len - n);
+    c->len -= n;
+}
+
+/* Reads one CRLF-terminated line, without the CRLF. */
+static int read_line(struct client *c, char *line, size_t size) {
+    for (;;) {
+        for (size_t i = 0; i + 1 < c->len; i++) {
+            if (c->buf[i] == '\r' && c->buf[i + 1] == '\n') {
+                if (i >= size)
+                    return -1;
+                memcpy(line, c->buf, i);
+                line[i] = '\0';
+                consume(c, i + 2);
+                return 0;
+            }
+        }
+        if (client_fill(c) <= 0)
+            return -1;
+    }
+}
+
+/* Reads a chunked response, of any length, into `body`. Returns -1 if
+   the connection ends before the last chunk. */
+static int read_chunked(struct client *c, struct reply *r, pstring_t *body) {
+    const char *end, *te;
+    char line[64];
+    size_t headLength;
+
+    memset(r, 0, sizeof(*r));
+    while (!(end = head_end(c))) {
+        if (client_fill(c) <= 0)
+            return -1;
+    }
+    headLength = (size_t)(end - c->buf) + 4;
+    if (headLength >= sizeof(r->head)
+        || sscanf(c->buf, "HTTP/1.%*d %d", &r->status) != 1)
+        return -1;
+    memcpy(r->head, c->buf, headLength);
+    r->head[headLength] = '\0';
+    consume(c, headLength);
+
+    te = reply_header(r, "Transfer-Encoding");
+    if (!te || strcmp(te, "chunked") != 0)
+        return -1;
+
+    for (;;) {
+        size_t size;
+
+        if (read_line(c, line, sizeof(line)))
+            return -1;
+        size = (size_t)strtoull(line, NULL, 16);
+        if (size == 0)
+            return read_line(c, line, sizeof(line)); /* No trailers */
+
+        while (size) {
+            size_t take;
+
+            if (!c->len && client_fill(c) <= 0)
+                return -1;
+            take = c->len < size ? c->len : size;
+            if (pstrcatb(body, c->buf, take))
+                return -1;
+            consume(c, take);
+            size -= take;
+        }
+        if (read_line(c, line, sizeof(line)) || line[0])
+            return -1;
+    }
+}
+
 /* ------------------------------------------------------------------------ */
 /* Server                                                                   */
 /* ------------------------------------------------------------------------ */
@@ -317,6 +389,53 @@ static int uploaded(pstrhttp_ctx_t *ctx) {
     return PSTRHTTP_END;
 }
 
+/* The stream of `/stream`, for the test thread to write. */
+static struct {
+    PF_ATOMIC(pstrhttp_stream_t *) stream;
+    pstrhttp_ctx_t *ctx;
+    PF_ATOMIC(int) notified;
+    PF_ATOMIC(int) aborted;
+} st;
+
+static void on_notify(pstrhttp_stream_t *s, void *user) {
+    (void)s;
+    if (pstrhttp_aborted(user))
+        PF_ATOMIC_STORE(&st.aborted, 1);
+    PF_ATOMIC_FETCH_ADD(&st.notified, 1);
+}
+
+static int streamed(pstrhttp_ctx_t *ctx) {
+    pstrhttp_stream_t *s = pstrhttp_stream(ctx);
+
+    if (!s)
+        return -errno;
+    pstrhttp_set_header(ctx, "Content-Type", "text/event-stream");
+    pstrhttp_stream_notify(s, on_notify, ctx);
+    st.ctx = ctx;
+    PF_ATOMIC_STORE(&st.stream, s);
+    return PSTRHTTP_END;
+}
+
+static pstrhttp_stream_t *wait_stream(void) {
+    for (int i = 0; i < 5000; i++) {
+        pstrhttp_stream_t *s = PF_ATOMIC_EXCHANGE(&st.stream, NULL);
+        if (s)
+            return s;
+        sleep_ms(1);
+    }
+    return NULL;
+}
+
+/* Opens `GET /stream` on a new connection and returns its stream. */
+static pstrhttp_stream_t *open_stream(struct client *c, int port) {
+    PF_ATOMIC_STORE(&st.notified, 0);
+    PF_ATOMIC_STORE(&st.aborted, 0);
+    if (client_open(c, port)
+        || client_send(c, "GET /stream HTTP/1.1\r\nHost: x\r\n\r\n"))
+        return NULL;
+    return wait_stream();
+}
+
 /* A file for `/file`, set by the test using it. */
 static char file_path[600];
 
@@ -334,6 +453,7 @@ static int init_app(pstrhttp_node_t *root, void *user) {
     pstrhttp_route(root, PSTRHTTP_GET, "/slow", slow);
     pstrhttp_route(root, PSTRHTTP_GET, "/native", native);
     pstrhttp_route(root, PSTRHTTP_GET, "/file", serve_file);
+    pstrhttp_route(root, PSTRHTTP_GET, "/stream", streamed);
     pstrhttp_body_multipart(
         pstrhttp_route(root, PSTRHTTP_POST, "/upload", uploaded),
         upload_part,
@@ -934,6 +1054,196 @@ static int test_stop_timeout(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+static int test_stream(int seed, int i) {
+    pstring_t body = { 0 };
+    pstrhttp_stream_t *s;
+    struct client c;
+    struct reply r;
+    pstrhttp_t *srv;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+    s = open_stream(&c, port);
+    PF_ASSERT_ALWAYS_NOT_NULL(s);
+
+    /* Pauses let the reader run dry and sleep in between. */
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_stream_write(s, "hello ", 6), 0);
+    sleep_ms(30);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_stream_write(s, "world\n", 6), 0);
+    sleep_ms(30);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_stream_event(s, "e", NULL, "x"), 0);
+    pstrhttp_stream_end(s);
+
+    PF_ASSERT_ALWAYS_EQ(read_chunked(&c, &r, &body), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS_STR_EQ(
+        reply_header(&r, "Content-Type"), "text/event-stream"
+    );
+    PF_ASSERT_ALWAYS(
+        pstrequals(&body, "hello world\nevent: e\ndata: x\n\n", 0)
+        == PSTRING_TRUE
+    );
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&st.aborted), 0);
+
+    /* The connection is still usable. */
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(&c, "GET /hello HTTP/1.1\r\nHost: x\r\n\r\n"), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "hello");
+
+    client_close(&c);
+    pstrfree(&body);
+    pstrhttp_close(srv);
+    return PF_TEST_PASS;
+}
+
+#define BIG_WRITES 2000
+#define BIG_SIZE 3000
+
+static char pattern(size_t k) { return (char)('a' + (k * 7 + k / 13) % 26); }
+
+static PF_ATOMIC(int) big_full; /** EAGAIN was seen */
+
+/* Writes BIG_WRITES * BIG_SIZE bytes, waiting for room on EAGAIN. */
+static int big_writer(void *arg) {
+    pstrhttp_stream_t *s = arg;
+    char chunk[BIG_SIZE];
+    size_t pos = 0;
+    int rc = 0;
+
+    for (int w = 0; w < BIG_WRITES && !rc; w++) {
+        for (size_t k = 0; k < BIG_SIZE; k++)
+            chunk[k] = pattern(pos + k);
+        while ((rc = pstrhttp_stream_write(s, chunk, BIG_SIZE)) == EAGAIN) {
+            PF_ATOMIC_STORE(&big_full, 1);
+            pf_thrd_yield();
+        }
+        pos += BIG_SIZE;
+    }
+    pstrhttp_stream_end(s);
+    return rc;
+}
+
+static int test_stream_big(int seed, int i) {
+    pstring_t body = { 0 };
+    pstrhttp_stream_t *s;
+    struct client c;
+    struct reply r;
+    pf_thrd_t thread;
+    pstrhttp_t *srv;
+    int port, result = -1;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+    s = open_stream(&c, port);
+    PF_ASSERT_ALWAYS_NOT_NULL(s);
+    PF_ATOMIC_STORE(&big_full, 0);
+    PF_ASSERT_ALWAYS_EQ(
+        pf_thrd_create(&thread, big_writer, s), pf_thrd_success
+    );
+
+    /* Not reading for a while fills the socket buffers, then the queue. */
+    sleep_ms(200);
+    PF_ASSERT_ALWAYS_EQ(read_chunked(&c, &r, &body), 0);
+    pf_thrd_join(thread, &result);
+    PF_ASSERT_ALWAYS_EQ(result, 0);
+    PF_ASSERT_ALWAYS_EQ(pstrlen(&body), (size_t)BIG_WRITES * BIG_SIZE);
+    for (size_t k = 0; k < pstrlen(&body); k++) {
+        if (pstrbuf(&body)[k] != pattern(k))
+            PF_ASSERT_ALWAYS(!"stream data out of order");
+    }
+    /* Room after EAGAIN is announced. */
+    if (PF_ATOMIC_LOAD(&big_full))
+        PF_ASSERT_ALWAYS(PF_ATOMIC_LOAD(&st.notified) > 0);
+    else
+        fprintf(stderr, "# stream_big: the queue never ran full\n");
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&st.aborted), 0);
+
+    client_close(&c);
+    pstrfree(&body);
+    pstrhttp_close(srv);
+    return PF_TEST_PASS;
+}
+
+static int test_stream_disconnect(int seed, int i) {
+    pstrhttp_stream_t *s;
+    struct client c;
+    pstrhttp_t *srv;
+    int port, rc = 0;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+    s = open_stream(&c, port);
+    PF_ASSERT_ALWAYS_NOT_NULL(s);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_stream_write(s, "first", 5), 0);
+    client_close(&c);
+
+    /* Noticed at a later write, once sending fails. */
+    for (int k = 0; k < 500 && rc != EPIPE; k++) {
+        rc = pstrhttp_stream_write(s, "more", 4);
+        PF_ASSERT_ALWAYS(rc == 0 || rc == EAGAIN || rc == EPIPE);
+        sleep_ms(10);
+    }
+    PF_ASSERT_ALWAYS_EQ(rc, EPIPE);
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&st.notified), 1);
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&st.aborted), 1);
+    pstrhttp_stream_end(s);
+
+    pstrhttp_close(srv);
+    return PF_TEST_PASS;
+}
+
+static int test_stream_stop(int seed, int i) {
+    struct closer cl = { .timeoutMs = 0 };
+    pstring_t body = { 0 };
+    pstrhttp_stream_t *s;
+    struct client c;
+    struct reply r;
+    pf_thrd_t thread;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    cl.srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(cl.srv);
+    s = open_stream(&c, port);
+    PF_ASSERT_ALWAYS_NOT_NULL(s);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_stream_write(s, "partial", 7), 0);
+    sleep_ms(30); /* The reader sends it and sleeps */
+
+    PF_ASSERT_ALWAYS_EQ(
+        pf_thrd_create(&thread, close_thread, &cl), pf_thrd_success
+    );
+
+    /* The response ends without its last chunk. */
+    PF_ASSERT_ALWAYS_EQ(read_chunked(&c, &r, &body), -1);
+    PF_ASSERT_ALWAYS(pstrequals(&body, "partial", 0) == PSTRING_TRUE);
+    for (int k = 0; k < 500 && !PF_ATOMIC_LOAD(&st.notified); k++)
+        sleep_ms(1);
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&st.notified), 1);
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&st.aborted), 1);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_stream_write(s, "x", 1), EPIPE);
+
+    /* Close waits for the end of the stream. */
+    sleep_ms(50);
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&cl.done), 0);
+    pstrhttp_stream_end(s);
+    pf_thrd_join(thread, NULL);
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&cl.done), 1);
+
+    client_close(&c);
+    pstrfree(&body);
+    return PF_TEST_PASS;
+}
+
 /* Same app with handlers on two workers. */
 static pstrhttp_t *start_workers(int *port) {
     struct pstrhttp_opt opt;
@@ -1113,6 +1423,10 @@ const pf_test_t microhttpd_tests[] = {
     { test_stop_cancels_parked, "stop_cancels_parked" },
     { test_run_stop, "run_stop" },
     { test_stop_timeout, "stop_timeout" },
+    { test_stream, "stream" },
+    { test_stream_big, "stream_big" },
+    { test_stream_disconnect, "stream_disconnect" },
+    { test_stream_stop, "stream_stop" },
     { test_workers, "workers" },
     { test_user_socket, "user_socket" },
     { test_options, "options" },

@@ -570,6 +570,17 @@ static int run(pstrhttp_ctx_t *ctx) {
                 }
             }
 
+            if (ctx->streaming && !(backend->caps & PSTRHTTP__CAP_STREAM)) {
+                pstrhttp_log(
+                    ctx,
+                    PSTRHTTP_LOG_ERROR,
+                    "the %s backend can't stream responses",
+                    backend->name
+                );
+                pstrhttp__fail_errno(ctx, ENOTSUP);
+                pstrhttp__render_error(ctx);
+            }
+
             /* `send` may finish the exchange and recycle `ctx`. */
             ctx->stage = PSTRHTTP__STAGE_DONE;
             rc = backend->send(ctx);

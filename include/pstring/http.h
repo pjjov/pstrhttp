@@ -284,7 +284,8 @@ PSTR_API int pstrhttp_start(pstrhttp_t *srv);
     up to `timeoutMs`, then cancels the rest: suspended exchanges are
     aborted (`pstrhttp_aborted`) and their connections closed without a
     response. Steps that are running can't be interrupted; they are
-    aborted too and waited for. Doesn't wait: `pstrhttp_run` returns, or
+    aborted too and waited for. Streamed responses still going are closed
+    (see `pstrhttp_stream_notify`). Doesn't wait: `pstrhttp_run` returns, or
     `pstrhttp_close` waits, until shutdown is complete. Calling it again
     can shorten the timeout, never lengthen it.
     Callable from any thread and from a signal handler.
@@ -294,9 +295,9 @@ PSTR_API void pstrhttp_stop(pstrhttp_t *srv, unsigned timeoutMs);
 /** Stops the server if needed and waits for it, calls the destructors of
     attached values and frees the server. Without an earlier
     `pstrhttp_stop` it stops with a timeout of 0. Cancelled exchanges
-    still get their `pstrhttp_resume`, so this also waits until every one
-    of them was resumed: don't resume from a thread that waits for
-    `pstrhttp_close` to return.
+    still get their `pstrhttp_resume`, and streams their
+    `pstrhttp_stream_end`, so this also waits for those: don't call them
+    from a thread that waits for `pstrhttp_close` to return.
 */
 PSTR_API void pstrhttp_close(pstrhttp_t *srv);
 
@@ -720,20 +721,38 @@ PSTR_API int pstrhttp_suspend(pstrhttp_ctx_t *ctx);
 */
 PSTR_API void pstrhttp_resume(pstrhttp_ctx_t *ctx, int result);
 
-/** Starts a streamed response. Headers are sent with the first data, and
-    the body uses chunked encoding. The exchange lasts until
-    `pstrhttp_stream_end`. Returns NULL and sets errno on failure.
+/** Makes the response a stream, from a handler or hook (calling it
+    again returns the same stream). The status and headers are sent once
+    the pipeline is done, then the queued data as it comes, with chunked
+    encoding (`pstrhttp_dispatch` collects it all). Another body set
+    afterwards (`pstrhttp_send`, an error response) replaces the stream:
+    writes then fail with EPIPE, and `pstrhttp_stream` with EBUSY.
+
+    The context stays valid until both the response was sent and
+    `pstrhttp_stream_end` was called; `pstrhttp_close` waits for that.
+    Returns NULL and sets errno on failure (EINVAL past the AFTER hooks).
 */
 PSTR_API pstrhttp_stream_t *pstrhttp_stream(pstrhttp_ctx_t *ctx);
 
-/** Queues data on a stream. Callable from any thread, one at a time.
-    Errors: EAGAIN (queue full, retry later), EPIPE (client disconnected).
+/** Queues a copy of `data` on a stream. Callable from any thread, but
+    one at a time (writes, events and `pstrhttp_stream_end` of a stream
+    must not overlap). The queue holds up to 64 writes and 1 MiB; a write
+    to an empty queue is always taken. Data written during the pipeline
+    is sent after it, so a handler that writes more gets EAGAIN.
+    Errors: EAGAIN (queue full: the notify callback runs once there is
+    room), EPIPE (the client disconnected, shutdown closed the stream or
+    an error response replaced it), EINVAL (after `pstrhttp_stream_end`),
+    ENOMEM.
 */
 PSTR_API int pstrhttp_stream_write(
     pstrhttp_stream_t *stream, const char *data, size_t length
 );
 
-/** Queues one Server-Sent Event. `event` and `id` may be NULL. */
+/** Queues one Server-Sent Event, like `pstrhttp_stream_write`. `event`
+    and `id` may be NULL, and must not contain line breaks (EINVAL); line
+    breaks in `data` become several `data:` lines. Set the Content-Type
+    (`text/event-stream`) yourself.
+*/
 PSTR_API int pstrhttp_stream_event(
     pstrhttp_stream_t *stream,
     const char *event,
@@ -742,7 +761,11 @@ PSTR_API int pstrhttp_stream_event(
 );
 
 /** Sets a callback, run on a server thread when the queue has room again
-    after EAGAIN, or when the client disconnects.
+    after EAGAIN, or once when the stream is cut short (the client
+    disconnected, shutdown, or an error response replaced it; then
+    `pstrhttp_aborted` is true and writes fail with EPIPE). It may write
+    and end the stream. With libmicrohttpd, a client leaving while
+    nothing is queued is only noticed at the next write. NULL removes it.
 */
 PSTR_API void pstrhttp_stream_notify(
     pstrhttp_stream_t *stream,
@@ -750,7 +773,8 @@ PSTR_API void pstrhttp_stream_notify(
     void *user
 );
 
-/** Ends the stream and the exchange. `stream` is invalid afterwards. */
+/** Ends the stream: the response ends after the queued data. Required
+    for every stream, also after EPIPE. `stream` is invalid afterwards. */
 PSTR_API void pstrhttp_stream_end(pstrhttp_stream_t *stream);
 
 /* ------------------------------------------------------------------------ */

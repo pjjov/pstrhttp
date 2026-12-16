@@ -349,13 +349,25 @@ void pstrhttp__exchange_aborted(pstrhttp_ctx_t *ctx) {
 
 void pstrhttp__exchange_done(pstrhttp_ctx_t *ctx) {
     ctx->stage = PSTRHTTP__STAGE_DONE;
-    ctx_put(ctx);
+    if (ctx->stream)
+        pstrhttp__stream_done(ctx->stream); /* Puts it with the last ref */
+    else
+        ctx_put(ctx);
+}
+
+void pstrhttp__orphan_add(pstrhttp_t *srv) {
+    pf_mtx_lock(&srv->poolLock);
+    srv->orphans++;
+    pf_mtx_unlock(&srv->poolLock);
 }
 
 void pstrhttp__orphan_done(pstrhttp_ctx_t *ctx) {
     pstrhttp_t *srv = ctx->srv;
 
-    ctx_put(ctx);
+    if (ctx->stream)
+        pstrhttp__stream_done(ctx->stream);
+    else
+        ctx_put(ctx);
 
     pf_mtx_lock(&srv->poolLock);
     if (--srv->orphans == 0)

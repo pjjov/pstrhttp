@@ -14,6 +14,7 @@ src = files(
     'response.c',
     'router.c',
     'static.c',
+    'stream.c',
     'tree.c',
     'worker.c',
 )

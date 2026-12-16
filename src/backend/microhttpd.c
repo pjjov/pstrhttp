@@ -41,6 +41,14 @@
     - Final call (FULL_REQ_RECEIVED, no data): end the body and run the
       exchange again, which queues the response or parks; or queue the
       held response.
+
+    A streamed response is a callback response (chunked with HTTP/1.1)
+    that outlives the exchange: the content reader pulls from the stream
+    and, when it is empty, suspends the connection and then goes to
+    sleep (see stream.c); `kick` resumes it. The stream counts as busy
+    until libmicrohttpd frees the response, which ends the exchange. Past
+    the stop timeout, shutdown closes the streams, resuming sleeping
+    ones, and the readers end them with an error.
 */
 
 #include "backend.h"
@@ -103,7 +111,8 @@ struct mhd {
     pf_cnd_t idle;
     size_t busy;
     bool closing;
-    list_t parked; /** `struct req` in REQ_PARKED, under `lock` */
+    list_t parked;  /** `struct req` in REQ_PARKED, under `lock` */
+    list_t streams; /** `struct sresp` of live streams, under `lock` */
 
     pf_thrd_t thread; /** Waits for `stop` after `start` */
     bool hasThread;
@@ -141,6 +150,21 @@ struct req {
 typedef list(struct req, link) req_list;
 
 static req_list parked(struct mhd *m) { return (req_list)&m->parked; }
+
+/** A streamed response, in the context's arena. */
+struct sresp {
+    struct mhd *m;
+    pstrhttp_ctx_t *ctx;
+    pstrhttp_stream_t *stream;
+    struct MHD_Connection *connection;
+    list_node_t link; /** In `m->streams` */
+    list_node_t wake; /** Briefly, in shutdown's list to resume */
+};
+
+typedef list(struct sresp, link) stream_list;
+typedef list(struct sresp, wake) wake_list;
+
+static stream_list streams(struct mhd *m) { return (stream_list)&m->streams; }
 
 static char *req_uri(struct req *r) { return (char *)(r + 1); }
 
@@ -485,6 +509,80 @@ static void mhd_log(void *cls, const char *format, va_list ap) {
 }
 
 /* ------------------------------------------------------------------------ */
+/* Streams                                                                  */
+/* ------------------------------------------------------------------------ */
+
+static ssize_t stream_read(void *cls, uint64_t pos, char *buf, size_t max) {
+    struct sresp *sr = cls;
+    size_t n;
+    (void)pos;
+
+    switch (pstrhttp__stream_pull(sr->stream, buf, max, &n)) {
+    case PSTRHTTP__PULL_DATA:
+        return (ssize_t)n;
+    case PSTRHTTP__PULL_EOF:
+        return MHD_CONTENT_READER_END_OF_STREAM;
+    case PSTRHTTP__PULL_CLOSED:
+        return MHD_CONTENT_READER_END_WITH_ERROR;
+    default:
+        break;
+    }
+
+    /* Suspended first: resuming a connection that isn't is undefined.
+       Returning 0 is right either way: the reader is called again once
+       the connection is resumed, by `kick` or right here. */
+    MHD_suspend_connection(sr->connection);
+    if (!pstrhttp__stream_sleep(sr->stream))
+        MHD_resume_connection(sr->connection);
+    return 0;
+}
+
+/* libmicrohttpd is done with the response: the exchange ends. */
+static void stream_free(void *cls) {
+    struct sresp *sr = cls;
+    struct mhd *m = sr->m;
+    pstrhttp_ctx_t *ctx = sr->ctx;
+
+    pf_mtx_lock(&m->lock);
+    listremove(streams(m), sr);
+    if (--m->busy == 0)
+        pf_cnd_broadcast(&m->idle);
+    pf_mtx_unlock(&m->lock);
+
+    /* May free `sr`, which is in the arena. */
+    pstrhttp__exchange_done(ctx);
+}
+
+static struct MHD_Response *stream_response(pstrhttp_ctx_t *ctx) {
+    struct req *r = ctx->conn;
+    struct mhd *m = r->m;
+    struct MHD_Response *res;
+    struct sresp *sr;
+
+    sr = allocate(pstrhttp__ctx_arena(ctx), sizeof(*sr));
+    if (!sr)
+        return NULL;
+    memset(sr, 0, sizeof(*sr));
+    sr->m = m;
+    sr->ctx = ctx;
+    sr->stream = ctx->stream;
+    sr->connection = r->connection;
+
+    res = MHD_create_response_from_callback(
+        MHD_SIZE_UNKNOWN, 16 << 10, stream_read, sr, stream_free
+    );
+    if (!res)
+        return NULL;
+
+    /* Shutdown can't be past waiting: this exchange is busy. */
+    pf_mtx_lock(&m->lock);
+    m->busy++;
+    listpush(streams(m), sr);
+    pf_mtx_unlock(&m->lock);
+    return res;
+}
+
+/* ------------------------------------------------------------------------ */
 /* Responses and suspension                                                 */
 /* ------------------------------------------------------------------------ */
 
@@ -498,7 +596,9 @@ static struct MHD_Response *make_response(pstrhttp_ctx_t *ctx, int status) {
         && status != 304)
         body = true;
 
-    if (body && ctx->resFd >= 0) {
+    if (body && ctx->streaming) {
+        res = stream_response(ctx);
+    } else if (body && ctx->resFd >= 0) {
         /* libmicrohttpd closes the descriptor with the response. */
         res = MHD_create_response_from_fd_at_offset64(
             ctx->resLength, ctx->resFd, ctx->resOffset
@@ -534,6 +634,7 @@ static int mhd_send(pstrhttp_ctx_t *ctx) {
     struct req *r = ctx->conn;
     struct MHD_Response *res;
     int status = ctx->status, error = 0;
+    bool streamed;
 
     /* Interim responses only exist as part of an upgrade. */
     if (status < 200) {
@@ -544,10 +645,12 @@ static int mhd_send(pstrhttp_ctx_t *ctx) {
             status
         );
         ctx->status = status = 500;
-        pstrcut(&ctx->resBody, 0, 0);
+        pstrhttp__body_reset(ctx);
     }
 
     res = make_response(ctx, status);
+    /* A stream ends the exchange when libmicrohttpd frees it. */
+    streamed = res && ctx->streaming;
     if (!res) {
         error = ENOMEM;
         r->state = REQ_FAILED;
@@ -567,7 +670,8 @@ static int mhd_send(pstrhttp_ctx_t *ctx) {
 
     /* The response holds a copy of everything: the exchange is over. */
     r->ctx = NULL;
-    pstrhttp__exchange_done(ctx);
+    if (!streamed)
+        pstrhttp__exchange_done(ctx);
     return error;
 }
 
@@ -590,6 +694,14 @@ static void mhd_unpark(pstrhttp_ctx_t *ctx) {
 
     /* Any thread; the access handler is called again in the same state.
        `busy` keeps the daemon running until then. */
+    MHD_resume_connection(r->connection);
+}
+
+static void mhd_kick(pstrhttp_ctx_t *ctx) {
+    struct req *r = ctx->conn;
+
+    /* Only a sleeping stream is kicked: its connection is suspended, so
+       neither it nor `r` can go away before this. */
     MHD_resume_connection(r->connection);
 }
 
@@ -820,6 +932,7 @@ static int mhd_create(pstrhttp_t *srv) {
     m->srv = srv;
     m->listen = m->wake[0] = m->wake[1] = PF_SOCKET_INVALID;
     listinit(struct req, link, &m->parked);
+    listinit(struct sresp, link, &m->streams);
     if (pf_mtx_init(&m->lock, pf_mtx_plain) != pf_thrd_success) {
         pstrhttp__free(srv, m, sizeof(*m));
         return ENOMEM;
@@ -892,13 +1005,16 @@ static void wait_stop(struct mhd *m) {
     }
 }
 
-/* Cancels the parked exchanges that can be, with `m->lock` held. Their
-   connections are resumed without the lock: libmicrohttpd's own lock may
-   be held while it calls `completed`, which takes ours. */
+/* Cancels the parked exchanges that can be, and closes the streams,
+   with `m->lock` held. Connections are resumed without the lock:
+   libmicrohttpd's own lock may be held while it calls `completed`, which
+   takes ours. */
 static void cancel_parked(struct mhd *m) {
-    list_t storage = LIST_INIT;
+    list_t storage = LIST_INIT, wakeStorage = LIST_INIT;
     req_list cancelled = listinit(struct req, link, &storage);
+    wake_list asleep = listinit(struct sresp, wake, &wakeStorage);
     struct req *r;
+    struct sresp *sr;
 
     LISTFOREACH_SAFE(parked(m), it) {
         if (pstrhttp__exchange_cancel(it->ctx)) {
@@ -907,13 +1023,21 @@ static void cancel_parked(struct mhd *m) {
             listpush(cancelled, it);
         }
     }
-    if (listisempty(cancelled))
+    /* A sleeping stream stays suspended until we resume it, so `sr`
+       can't be freed before. */
+    LISTFOREACH(streams(m), it) {
+        if (pstrhttp__stream_close(it->stream))
+            listpush(asleep, it);
+    }
+    if (listisempty(cancelled) && listisempty(asleep))
         return;
 
     pf_mtx_unlock(&m->lock);
     /* Unlinked before the resume: then the access handler owns `r`. */
     while ((r = listshift(cancelled)))
         MHD_resume_connection(r->connection);
+    while ((sr = listshift(asleep)))
+        MHD_resume_connection(sr->connection);
     pf_mtx_lock(&m->lock);
 }
 
@@ -1025,7 +1149,7 @@ const struct pstrhttp__backend pstrhttp__backend_microhttpd = {
     .name = "microhttpd",
     .id = PSTRHTTP_BACKEND_MICROHTTPD,
     .caps = PSTRHTTP__CAP_TLS | PSTRHTTP__CAP_SUSPEND | PSTRHTTP__CAP_SOCKET
-        | PSTRHTTP__CAP_FD,
+        | PSTRHTTP__CAP_FD | PSTRHTTP__CAP_STREAM,
     .create = mhd_create,
     .destroy = mhd_destroy,
     .run = mhd_run,
@@ -1036,7 +1160,7 @@ const struct pstrhttp__backend pstrhttp__backend_microhttpd = {
     .send = mhd_send,
     .park = mhd_park,
     .unpark = mhd_unpark,
-    .kick = pstrhttp__stub_ctx_void,
+    .kick = mhd_kick,
     .upgrade = pstrhttp__stub_ctx,
 };
 

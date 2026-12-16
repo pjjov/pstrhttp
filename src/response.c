@@ -264,6 +264,7 @@ PSTR_API int pstrhttp_remove_header(pstrhttp_ctx_t *ctx, const char *name) {
 
 void pstrhttp__body_reset(pstrhttp_ctx_t *ctx) {
     pstrcut(&ctx->resBody, 0, 0);
+    ctx->streaming = false;
     if (ctx->resFd >= 0) {
         pf_close(ctx->resFd);
         ctx->resFd = -1;

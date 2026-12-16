@@ -20,14 +20,18 @@ struct conn {
     struct pstrhttp_response *out;
     bool sent;
     int error;
+    pstrhttp_stream_t *stream; /** A streamed response to collect */
 
-    /* `unpark` may come from any thread. */
+    /* `unpark` and `kick` may come from any thread. */
     pf_mtx_t lock;
     pf_cnd_t cond;
     bool unparked;
+    bool kicked;
 };
 
-static int dispatch_send(pstrhttp_ctx_t *ctx) {
+/* Copies the response, with `resBody` as the body, and ends the
+   exchange. */
+static int respond(pstrhttp_ctx_t *ctx) {
     struct conn *c = ctx->conn;
     pstring_t headers = { 0 }, body = { 0 };
     size_t length = pstrlen(&ctx->resBody);
@@ -59,6 +63,68 @@ static int dispatch_send(pstrhttp_ctx_t *ctx) {
     return c->error;
 }
 
+static int dispatch_send(pstrhttp_ctx_t *ctx) {
+    struct conn *c = ctx->conn;
+
+    /* `pstrhttp_dispatch` collects the stream into `resBody`, since a
+       writer may still have to run on this thread (as a resumed step). */
+    if (ctx->streaming) {
+        c->stream = ctx->stream;
+        return 0;
+    }
+    return respond(ctx);
+}
+
+/* Waits for `flag`, set by another thread, and clears it. */
+static void wait_for(struct conn *c, bool *flag) {
+    pf_mtx_lock(&c->lock);
+    while (!*flag)
+        pf_cnd_wait(&c->cond, &c->lock);
+    *flag = false;
+    pf_mtx_unlock(&c->lock);
+}
+
+/* Sets `flag` for `wait_for`. Signalled under the lock, so `c` lives
+   until this returns. */
+static void wake(struct conn *c, bool *flag) {
+    pf_mtx_lock(&c->lock);
+    *flag = true;
+    pf_cnd_signal(&c->cond);
+    pf_mtx_unlock(&c->lock);
+}
+
+/* Reads the whole stream into `resBody`, then responds. */
+static void collect(pstrhttp_ctx_t *ctx, struct conn *c) {
+    pstrhttp_stream_t *s = c->stream;
+    char buf[4096];
+
+    for (;;) {
+        size_t n;
+        int rc = pstrhttp__stream_pull(s, buf, sizeof(buf), &n);
+
+        if (rc == PSTRHTTP__PULL_DATA) {
+            if (pstrcatb(&ctx->resBody, buf, n)) {
+                c->error = ENOMEM;
+                pstrhttp__stream_close(s); /* We're awake: no wake-up */
+            }
+        } else if (rc == PSTRHTTP__PULL_WAIT) {
+            /* Nothing to park: sleeping is waiting for the kick. */
+            if (pstrhttp__stream_sleep(s))
+                wait_for(c, &c->kicked);
+        } else {
+            break;
+        }
+    }
+
+    c->stream = NULL;
+    if (!c->error)
+        respond(ctx);
+    else {
+        c->sent = true;
+        pstrhttp__exchange_done(ctx);
+    }
+}
+
 static int dispatch_park(pstrhttp_ctx_t *ctx) {
     (void)ctx;
     return 0;
@@ -66,18 +132,18 @@ static int dispatch_park(pstrhttp_ctx_t *ctx) {
 
 static void dispatch_unpark(pstrhttp_ctx_t *ctx) {
     struct conn *c = ctx->conn;
+    wake(c, &c->unparked);
+}
 
-    /* Signalled under the lock, so `c` lives until this returns. */
-    pf_mtx_lock(&c->lock);
-    c->unparked = true;
-    pf_cnd_signal(&c->cond);
-    pf_mtx_unlock(&c->lock);
+static void dispatch_kick(pstrhttp_ctx_t *ctx) {
+    struct conn *c = ctx->conn;
+    wake(c, &c->kicked);
 }
 
 const struct pstrhttp__backend pstrhttp__backend_dispatch = {
     .name = "dispatch",
     .id = PSTRHTTP_BACKEND_AUTO,
-    .caps = PSTRHTTP__CAP_SUSPEND,
+    .caps = PSTRHTTP__CAP_SUSPEND | PSTRHTTP__CAP_STREAM,
     .create = pstrhttp__stub_create,
     .destroy = pstrhttp__stub_server,
     .run = pstrhttp__stub_run,
@@ -88,7 +154,7 @@ const struct pstrhttp__backend pstrhttp__backend_dispatch = {
     .send = dispatch_send,
     .park = dispatch_park,
     .unpark = dispatch_unpark,
-    .kick = pstrhttp__stub_ctx_void,
+    .kick = dispatch_kick,
     .upgrade = pstrhttp__stub_ctx,
 };
 
@@ -206,13 +272,13 @@ PSTR_API int pstrhttp_dispatch(
         }
         if (c.sent)
             break;
+        if (c.stream) {
+            collect(ctx, &c);
+            break;
+        }
 
         /* Parked: wait for `pstrhttp_resume`, from any thread. */
-        pf_mtx_lock(&c.lock);
-        while (!c.unparked)
-            pf_cnd_wait(&c.cond, &c.lock);
-        c.unparked = false;
-        pf_mtx_unlock(&c.lock);
+        wait_for(&c, &c.unparked);
     }
 
 done:

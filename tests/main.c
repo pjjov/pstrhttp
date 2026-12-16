@@ -19,6 +19,7 @@ static const pf_suite_t suites[] = {
     { "multipart", 1, multipart_tests },
     { "file", 1, file_tests },
     { "static", 1, static_tests },
+    { "stream", 1, stream_tests },
     { "worker", 1, worker_tests },
     { "microhttpd", 1, microhttpd_tests },
 #ifdef PSTRHTTP_TEST_JSON

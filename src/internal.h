@@ -278,6 +278,13 @@ struct pstrhttp_ctx_t {
     uint64_t resOffset;
     uint64_t resLength;
 
+    /** Stream from `pstrhttp_stream`, in the arena; NULL if none. It
+        outlives the exchange until `pstrhttp_stream_end`. `streaming` is
+        false once another body replaced it (an error response): then the
+        stream only waits for its end. */
+    pstrhttp_stream_t *stream;
+    bool streaming;
+
     /** Per-request values (`free` unused), NULL until first set. */
     vec(pstrhttp__value) values;
 
@@ -407,11 +414,16 @@ int pstrhttp__path_normalize(
 /** Frees the idle contexts of a server. */
 void pstrhttp__pool_free(pstrhttp_t *srv);
 
-/** Returns a cancelled context to the pool, see
-    `pstrhttp__exchange_cancel`. Called by `pstrhttp_resume`. */
+/** Counts a context held by the user past its exchange: one cancelled
+    by shutdown (until `pstrhttp_resume`) or one with a stream (until
+    `pstrhttp_stream_end`). */
+void pstrhttp__orphan_add(pstrhttp_t *srv);
+
+/** Returns a held context to the pool (through `pstrhttp__stream_done`
+    if it has a stream) and stops counting it. */
 void pstrhttp__orphan_done(pstrhttp_ctx_t *ctx);
 
-/** Waits until every cancelled context was resumed. */
+/** Waits until every held context was released. */
 void pstrhttp__orphans_wait(pstrhttp_t *srv);
 
 /** Returns the arena of a context. */
@@ -441,9 +453,40 @@ bool pstrhttp__response_has_body(const pstrhttp_ctx_t *ctx);
 int pstrhttp__check_name(const char *name, size_t length);
 int pstrhttp__check_value(const char *value, size_t length);
 
-/** Empties the response body: the buffer, and a file descriptor, which
-    is closed. */
+/** Empties the response body: the buffer, a file descriptor, which is
+    closed, and a stream, which stops being the body. */
 void pstrhttp__body_reset(pstrhttp_ctx_t *ctx);
+
+/* Streams (stream.c), backend side. The consumer functions are called by
+   the one thread sending the response. */
+
+/** Results of `pstrhttp__stream_pull`. */
+enum pstrhttp__pull {
+    PSTRHTTP__PULL_DATA,   /** Bytes were copied */
+    PSTRHTTP__PULL_WAIT,   /** Nothing yet: sleep, see below */
+    PSTRHTTP__PULL_EOF,    /** `pstrhttp_stream_end` and all data sent */
+    PSTRHTTP__PULL_CLOSED, /** Closed by shutdown: end with an error */
+};
+
+/** Copies up to `max` queued bytes into `buf`; `*n` gets the count. */
+int pstrhttp__stream_pull(
+    pstrhttp_stream_t *s, char *buf, size_t max, size_t *n
+);
+
+/** After PULL_WAIT, with the connection already parked: returns true if
+    it stays parked until `backend->kick`, false if something arrived in
+    the meantime (unpark it again and pull). */
+bool pstrhttp__stream_sleep(pstrhttp_stream_t *s);
+
+/** Closes the stream (shutdown): writes fail with EPIPE and pulls return
+    PULL_CLOSED. Returns true if the consumer was asleep: the caller wakes
+    it instead of a kick. Any thread; never calls user code. */
+bool pstrhttp__stream_close(pstrhttp_stream_t *s);
+
+/** The backend is done with the stream (from `pstrhttp__exchange_done`):
+    tells the user if it was cut short, and drops the exchange's
+    reference. */
+void pstrhttp__stream_done(pstrhttp_stream_t *s);
 
 /** Reads the file body into `resBody`, for backends without
     `PSTRHTTP__CAP_FD`. Returns 0 or an errno code (the descriptor is
