@@ -11,7 +11,9 @@
 
 #include "internal.h"
 
+#include <cpolyfill/io.h>
 #include <errno.h>
+#include <stdint.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------------ */
@@ -260,6 +262,48 @@ PSTR_API int pstrhttp_remove_header(pstrhttp_ctx_t *ctx, const char *name) {
 /* Body                                                                     */
 /* ------------------------------------------------------------------------ */
 
+void pstrhttp__body_reset(pstrhttp_ctx_t *ctx) {
+    pstrcut(&ctx->resBody, 0, 0);
+    if (ctx->resFd >= 0) {
+        pf_close(ctx->resFd);
+        ctx->resFd = -1;
+    }
+}
+
+int pstrhttp__fd_to_body(pstrhttp_ctx_t *ctx) {
+    int fd = ctx->resFd, rc = 0;
+    uint64_t done = 0;
+    char buf[16384];
+
+    ctx->resFd = -1;
+    pstrcut(&ctx->resBody, 0, 0);
+    if (ctx->resLength > SIZE_MAX - 1
+        || pstrreserve(&ctx->resBody, (size_t)ctx->resLength)) {
+        pf_close(fd);
+        return ENOMEM;
+    }
+
+    while (!rc && done < ctx->resLength) {
+        uint64_t want = ctx->resLength - done;
+        pf_ssize_t n = pf_pread(
+            fd,
+            buf,
+            want < sizeof(buf) ? (size_t)want : sizeof(buf),
+            (pf_off_t)(ctx->resOffset + done)
+        );
+
+        if (n <= 0)
+            rc = n < 0 ? errno : EIO; /* Shorter than announced */
+        else if (pstrcatb(&ctx->resBody, buf, (size_t)n))
+            rc = ENOMEM;
+        else
+            done += (uint64_t)n;
+    }
+
+    pf_close(fd);
+    return rc;
+}
+
 PSTR_API pstring_t *pstrhttp_res_body(pstrhttp_ctx_t *ctx) {
     return ctx ? &ctx->resBody : NULL;
 }
@@ -282,7 +326,7 @@ PSTR_API int pstrhttp_send(
     if (rc)
         return -rc;
 
-    pstrcut(&ctx->resBody, 0, 0);
+    pstrhttp__body_reset(ctx);
     if (pstrcatb(&ctx->resBody, data, length))
         return -ENOMEM;
 
@@ -304,7 +348,7 @@ PSTR_API int pstrhttp_redirect(
     if (rc)
         return -rc;
 
-    pstrcut(&ctx->resBody, 0, 0);
+    pstrhttp__body_reset(ctx);
     ctx->status = status;
     return PSTRHTTP_END;
 }

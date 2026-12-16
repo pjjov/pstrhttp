@@ -498,10 +498,20 @@ static struct MHD_Response *make_response(pstrhttp_ctx_t *ctx, int status) {
         && status != 304)
         body = true;
 
-    res = body ? MHD_create_response_from_buffer_copy(
-                     pstrlen(&ctx->resBody), pstrbuf(&ctx->resBody)
-                 )
-               : MHD_create_response_empty(MHD_RF_NONE);
+    if (body && ctx->resFd >= 0) {
+        /* libmicrohttpd closes the descriptor with the response. */
+        res = MHD_create_response_from_fd_at_offset64(
+            ctx->resLength, ctx->resFd, ctx->resOffset
+        );
+        if (res)
+            ctx->resFd = -1;
+    } else if (body) {
+        res = MHD_create_response_from_buffer_copy(
+            pstrlen(&ctx->resBody), pstrbuf(&ctx->resBody)
+        );
+    } else {
+        res = MHD_create_response_empty(MHD_RF_NONE);
+    }
     if (!res)
         return NULL;
 
@@ -1014,7 +1024,8 @@ static int mhd_port(const pstrhttp_t *srv) {
 const struct pstrhttp__backend pstrhttp__backend_microhttpd = {
     .name = "microhttpd",
     .id = PSTRHTTP_BACKEND_MICROHTTPD,
-    .caps = PSTRHTTP__CAP_TLS | PSTRHTTP__CAP_SUSPEND | PSTRHTTP__CAP_SOCKET,
+    .caps = PSTRHTTP__CAP_TLS | PSTRHTTP__CAP_SUSPEND | PSTRHTTP__CAP_SOCKET
+        | PSTRHTTP__CAP_FD,
     .create = mhd_create,
     .destroy = mhd_destroy,
     .run = mhd_run,

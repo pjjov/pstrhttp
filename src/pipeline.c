@@ -135,7 +135,7 @@ void pstrhttp__render_error(pstrhttp_ctx_t *ctx) {
     if (pstrhttp_send(ctx, ctx->errStatus, NULL, text, length) < 0) {
         /* Out of memory: at least the status is right. */
         ctx->status = ctx->errStatus;
-        pstrcut(&ctx->resBody, 0, 0);
+        pstrhttp__body_reset(ctx);
     }
 }
 
@@ -550,6 +550,22 @@ static int run(pstrhttp_ctx_t *ctx) {
 
             if (ctx->onWorker)
                 return RUN_YIELD;
+
+            /* A file body for a backend that can only send buffers. */
+            if (ctx->resFd >= 0 && !(backend->caps & PSTRHTTP__CAP_FD)) {
+                rc = pstrhttp__fd_to_body(ctx);
+                if (rc) {
+                    pstrhttp_log(
+                        ctx,
+                        PSTRHTTP_LOG_ERROR,
+                        "reading the response file: %s",
+                        strerror(rc)
+                    );
+                    pstrhttp__fail_errno(ctx, rc);
+                    pstrhttp_remove_header(ctx, "Content-Range");
+                    pstrhttp__render_error(ctx);
+                }
+            }
 
             /* `send` may finish the exchange and recycle `ctx`. */
             ctx->stage = PSTRHTTP__STAGE_DONE;

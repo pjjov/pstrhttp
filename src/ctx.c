@@ -12,6 +12,7 @@
 #include "internal.h"
 #include "multipart.h"
 
+#include <cpolyfill/io.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -60,6 +61,7 @@ static pstrhttp_ctx_t *ctx_get(pstrhttp_t *srv) {
     }
 
     align_allocator_init(&ctx->aligned, &ctx->arena.alloc, 0);
+    ctx->resFd = -1;
     PF_ATOMIC_STORE(&ctx->suspend, PSTRHTTP__SUSP_NONE);
     PF_ATOMIC_STORE(&ctx->aborted, 0);
     return ctx;
@@ -67,6 +69,9 @@ static pstrhttp_ctx_t *ctx_get(pstrhttp_t *srv) {
 
 static void ctx_put(pstrhttp_ctx_t *ctx) {
     pstrhttp_t *srv = ctx->srv;
+
+    if (ctx->resFd >= 0)
+        pf_close(ctx->resFd);
 
     /* Arena strings: these only forget their buffers. */
     pstrfree(&ctx->body);

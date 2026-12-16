@@ -14,6 +14,7 @@ tests = executable(
     'pstrhttp-tests',
     unit_sources,
     'main.c',
+    'file.c',
     'helpers.c',
     'lifecycle.c',
     'microhttpd.c',

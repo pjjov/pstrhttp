@@ -5,6 +5,7 @@ src = files(
     'backend/dispatch.c',
     'backend/stub.c',
     'ctx.c',
+    'file.c',
     'multipart.c',
     'path.c',
     'pipeline.c',

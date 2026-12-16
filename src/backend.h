@@ -63,8 +63,11 @@ struct pstrhttp__backend {
     int (*port)(const pstrhttp_t *srv);
 
     /** Sends the response of `ctx`: `ctx->status`, `ctx->resHeaders` and
-        the body the context holds (`ctx->resBody` for now; file
-        descriptors and streams come later). The backend adds the framing
+        the body: `ctx->resLength` bytes of `ctx->resFd` from
+        `ctx->resOffset` when `resFd >= 0` (backends with
+        `PSTRHTTP__CAP_FD` take the descriptor and set `resFd` to -1; for
+        the others the core reads it into `resBody` first), else
+        `ctx->resBody`. The backend adds the framing
         headers (`Content-Length` or chunked encoding) and leaves the body
         out when `pstrhttp__response_has_body` is false. Once the response
         is written, or failed, it calls `pstrhttp__exchange_done`. Called

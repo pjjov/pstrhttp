@@ -37,6 +37,8 @@ src/pipeline.c                  resumable pipeline, errors, suspend/resume,
                                 worker offload, cancellation
 src/worker.c                    worker pool (`opt.workers` threads, `channel`)
 src/multipart.{c,h}             streaming multipart/form-data parser
+src/file.c                      send_fd/send_file: validators, conditionals,
+                                ranges, MIME table
 src/backend/<name>.c            one file per backend (dispatch = in-process tests,
                                 microhttpd = libmicrohttpd >= 1.0)
 src/backend/stub.c              placeholders until a backend is implemented

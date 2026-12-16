@@ -271,6 +271,13 @@ struct pstrhttp_ctx_t {
     vec(pstrhttp__header) resHeaders;
     pstring_t resBody; /** Owned, arena allocator */
 
+    /** File body from `pstrhttp_send_fd`, -1 if none; replaces `resBody`.
+        Owned by the context until the backend's `send` takes it (and sets
+        -1); closed with the context otherwise. */
+    int resFd;
+    uint64_t resOffset;
+    uint64_t resLength;
+
     /** Per-request values (`free` unused), NULL until first set. */
     vec(pstrhttp__value) values;
 
@@ -433,6 +440,24 @@ bool pstrhttp__response_has_body(const pstrhttp_ctx_t *ctx);
 /** Header name and value checks. Return 0 or EINVAL. */
 int pstrhttp__check_name(const char *name, size_t length);
 int pstrhttp__check_value(const char *value, size_t length);
+
+/** Empties the response body: the buffer, and a file descriptor, which
+    is closed. */
+void pstrhttp__body_reset(pstrhttp_ctx_t *ctx);
+
+/** Reads the file body into `resBody`, for backends without
+    `PSTRHTTP__CAP_FD`. Returns 0 or an errno code (the descriptor is
+    closed either way). */
+int pstrhttp__fd_to_body(pstrhttp_ctx_t *ctx);
+
+/** Responds with the file open as `fd` (taken, closed on failure):
+    validators, conditional and range requests, the content type from
+    `name`'s extension and the `PSTRHTTP_FILE_DOWNLOAD`/`IMMUTABLE`
+    headers. Returns `PSTRHTTP_END` or a negative errno code (-EISDIR for
+    directories). Used by `pstrhttp_send_file` and static trees. */
+int pstrhttp__file_respond(
+    pstrhttp_ctx_t *ctx, int fd, const char *name, unsigned flags
+);
 
 /** Adds a response header without checking it. Returns 0 or ENOMEM. */
 int pstrhttp__add_header(

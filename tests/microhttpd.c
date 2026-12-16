@@ -11,6 +11,8 @@
 #include "tests.h"
 
 #include <cpolyfill/atomic.h>
+#include <cpolyfill/fs.h>
+#include <cpolyfill/io.h>
 #include <cpolyfill/socket.h>
 #include <cpolyfill/threads.h>
 #include <errno.h>
@@ -315,6 +317,13 @@ static int uploaded(pstrhttp_ctx_t *ctx) {
     return PSTRHTTP_END;
 }
 
+/* A file for `/file`, set by the test using it. */
+static char file_path[600];
+
+static int serve_file(pstrhttp_ctx_t *ctx) {
+    return pstrhttp_send_file(ctx, file_path, 0);
+}
+
 static int init_app(pstrhttp_node_t *root, void *user) {
     pstrhttp_node_t *small, *held;
     (void)user;
@@ -324,6 +333,7 @@ static int init_app(pstrhttp_node_t *root, void *user) {
     pstrhttp_route(root, PSTRHTTP_GET, "/info", info);
     pstrhttp_route(root, PSTRHTTP_GET, "/slow", slow);
     pstrhttp_route(root, PSTRHTTP_GET, "/native", native);
+    pstrhttp_route(root, PSTRHTTP_GET, "/file", serve_file);
     pstrhttp_body_multipart(
         pstrhttp_route(root, PSTRHTTP_POST, "/upload", uploaded),
         upload_part,
@@ -582,6 +592,65 @@ static int test_multipart(int seed, int i) {
     PF_ASSERT_ALWAYS_EQ(r.status, 400);
 
     pstrhttp_close(srv);
+    return PF_TEST_PASS;
+}
+
+static int test_file(int seed, int i) {
+    char dir[512];
+    struct client c;
+    struct reply r;
+    pstrhttp_t *srv;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    PF_ASSERT_ALWAYS_EQ(test_tempdir(dir, sizeof(dir)), 0);
+    snprintf(file_path, sizeof(file_path), "%s/f.txt", dir);
+    PF_ASSERT_ALWAYS_EQ(pf_write_file(file_path, "0123456789", 10, 0), 0);
+
+    srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+    PF_ASSERT_ALWAYS_EQ(client_open(&c, port), 0);
+
+    /* Whole, ranged and HEAD on one connection: framing must hold. */
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(&c, "GET /file HTTP/1.1\r\nHost: x\r\n\r\n"), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "0123456789");
+    PF_ASSERT_ALWAYS_STR_EQ(
+        reply_header(&r, "Content-Type"), "text/plain; charset=utf-8"
+    );
+
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(
+            &c, "GET /file HTTP/1.1\r\nHost: x\r\nRange: bytes=3-5\r\n\r\n"
+        ),
+        0
+    );
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 206);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "345");
+    PF_ASSERT_ALWAYS_STR_EQ(reply_header(&r, "Content-Range"), "bytes 3-5/10");
+
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(&c, "HEAD /file HTTP/1.1\r\nHost: x\r\n\r\n"), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, true), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS_STR_EQ(reply_header(&r, "Content-Length"), "10");
+
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(&c, "GET /hello HTTP/1.1\r\nHost: x\r\n\r\n"), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_STR_EQ(r.body, "hello");
+
+    client_close(&c);
+    pstrhttp_close(srv);
+    pf_unlink(file_path);
+    pf_rmdir(dir);
     return PF_TEST_PASS;
 }
 
@@ -1037,6 +1106,7 @@ const pf_test_t microhttpd_tests[] = {
     { test_errors, "errors" },
     { test_bodies, "bodies" },
     { test_multipart, "multipart" },
+    { test_file, "file" },
     { test_keep_alive_and_head, "keep_alive_and_head" },
     { test_suspend, "suspend" },
     { test_stop_graceful, "stop_graceful" },

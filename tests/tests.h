@@ -23,6 +23,7 @@ extern const pf_test_t json_tests[];
 extern const pf_test_t microhttpd_tests[];
 extern const pf_test_t worker_tests[];
 extern const pf_test_t multipart_tests[];
+extern const pf_test_t file_tests[];
 
 /* Helpers (helpers.c) */
 
@@ -60,6 +61,10 @@ int test_body_is(const struct pstrhttp_response *res, const char *text);
 /** Returns the first value of a response header, NUL-terminated in a
     static buffer, or NULL. */
 const char *test_header(const struct pstrhttp_response *res, const char *name);
+
+/** Creates a unique directory under $TMPDIR (or the working directory)
+    and writes its path to `out`. Returns 0 or -1. */
+int test_tempdir(char *out, size_t size);
 
 /** Log sink that counts messages and keeps the first one. */
 struct test_log {

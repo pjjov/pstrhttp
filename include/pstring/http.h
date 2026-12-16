@@ -597,7 +597,8 @@ PSTR_API int pstrhttp_add_header(
 PSTR_API int pstrhttp_remove_header(pstrhttp_ctx_t *ctx, const char *name);
 
 /** Returns the response body, empty by default.
-    Append to it with the pstring API.
+    Append to it with the pstring API. Not sent while a file body from
+    `pstrhttp_send_fd` is set.
 */
 PSTR_API pstring_t *pstrhttp_res_body(pstrhttp_ctx_t *ctx);
 
@@ -622,14 +623,24 @@ PSTR_API int pstrhttp_redirect(
 
 /** Responds with a file, supporting ranges and conditional requests.
     `path` must not come from the request: use `pstrhttp_static` for that.
-    Returns `PSTRHTTP_END`, or a negative errno code (`-ENOENT`).
+    Sets `ETag` (strong, from size and modification time),
+    `Last-Modified`, `Accept-Ranges` and a `Content-Type` from the
+    extension, and answers 304 to a matching `If-None-Match` (else
+    `If-Modified-Since`) on GET and HEAD. A GET with one byte range gets
+    206, or 416 if it can't be satisfied; several ranges, or an `If-Range`
+    that doesn't match, get the whole file. Of the flags,
+    `PSTRHTTP_FILE_DOWNLOAD` and `PSTRHTTP_FILE_IMMUTABLE` apply.
+    Returns `PSTRHTTP_END`, or a negative errno code (`-ENOENT`, `-EISDIR`).
 */
 PSTR_API int pstrhttp_send_file(
     pstrhttp_ctx_t *ctx, const char *path, unsigned flags
 );
 
-/** Responds with `length` bytes of `fd`, starting at `offset`.
-    The descriptor is closed after the exchange, also on failure.
+/** Responds with `length` bytes of `fd`, starting at `offset`, keeping
+    the status and setting `Content-Type` if `type` isn't NULL. The
+    descriptor is closed after the exchange, also on failure, or when a
+    later `pstrhttp_send` or an error replaces the body. It must be a
+    regular file: backends may send it with `sendfile`.
     Returns `PSTRHTTP_END`, or a negative errno code.
 */
 PSTR_API int pstrhttp_send_fd(
