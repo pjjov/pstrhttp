@@ -261,6 +261,7 @@ struct pstrhttp_ctx_t {
     vec(pstrhttp__header) query;   /** NULL until first used */
     vec(pstrhttp__header) cookies; /** NULL until first used */
     pstring_t requestId;           /** Empty until first used */
+    pstring_t bearer;              /** Slice set by `pstrhttp_bearer` */
 
     /* Request body. */
     enum pstrhttp__input input;
@@ -375,6 +376,17 @@ void pstrhttp__tree_init(pstrhttp_t *srv);
 
 /** Frees the containers of every node and calls value destructors. */
 void pstrhttp__tree_free(pstrhttp_t *srv);
+
+/** For builders outside tree.c: returns the server if `node` accepts
+    builder calls (logging why not), else NULL; then return
+    `pstrhttp__sticky(node)`. */
+pstrhttp_t *pstrhttp__usable(pstrhttp_node_t *node, const char *call);
+int pstrhttp__sticky(pstrhttp_node_t *node);
+
+/** Records a builder error with the call and the node's path. */
+int pstrhttp__fail_at(
+    pstrhttp_node_t *node, int error, const char *call, const char *why
+);
 
 /** `pstrhttp_use` with hook data, logging errors as `call`. */
 int pstrhttp__use(

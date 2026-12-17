@@ -374,3 +374,60 @@ PSTR_API const pstring_t *pstrhttp_cookie(
     }
     return NULL;
 }
+
+/* ------------------------------------------------------------------------ */
+/* Authorization                                                            */
+/* ------------------------------------------------------------------------ */
+
+/* b64token characters (RFC 6750, 2.1), without the trailing `=`. */
+static bool is_b64token(char c) {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        || (c >= '0' && c <= '9'))
+        return true;
+    return c && strchr("-._~+/", c) != NULL;
+}
+
+PSTR_API const pstring_t *pstrhttp_bearer(pstrhttp_ctx_t *ctx) {
+    static const char scheme[] = "bearer";
+    const pstring_t *header;
+    const char *p, *end, *token;
+
+    /* Two credentials are ambiguous: neither is used. */
+    if (!ctx || !(header = pstrhttp_header(ctx, "Authorization", 0))
+        || pstrhttp_header(ctx, "Authorization", 1))
+        return NULL;
+
+    p = pstrbuf(header);
+    end = p + pstrlen(header);
+    trim(&p, &end);
+
+    /* The scheme is case-insensitive, then one or more spaces. */
+    if ((size_t)(end - p) < sizeof(scheme) || !is_space(p[6]))
+        return NULL;
+    for (size_t i = 0; i < 6; i++) {
+        char c = p[i] >= 'A' && p[i] <= 'Z' ? (char)(p[i] + 32) : p[i];
+        if (c != scheme[i])
+            return NULL;
+    }
+    p += 6;
+    while (p < end && is_space(*p))
+        p++;
+
+    token = p;
+    while (p < end && is_b64token(*p))
+        p++;
+    if (p == token)
+        return NULL;
+    while (p < end && *p == '=')
+        p++;
+    if (p != end)
+        return NULL;
+
+    pstrwrapb(
+        &ctx->bearer,
+        (char *)token,
+        (size_t)(end - token),
+        (size_t)(end - token)
+    );
+    return &ctx->bearer;
+}

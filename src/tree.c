@@ -362,6 +362,18 @@ PSTR_API pstrhttp_node_t *pstrhttp_ws(
     return node;
 }
 
+pstrhttp_t *pstrhttp__usable(pstrhttp_node_t *node, const char *call) {
+    return usable(node, call);
+}
+
+int pstrhttp__sticky(pstrhttp_node_t *node) { return sticky(node); }
+
+int pstrhttp__fail_at(
+    pstrhttp_node_t *node, int error, const char *call, const char *why
+) {
+    return fail_at(node, error, call, why);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Hooks and bodies                                                         */
 /* ------------------------------------------------------------------------ */

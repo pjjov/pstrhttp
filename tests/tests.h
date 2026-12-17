@@ -26,6 +26,7 @@ extern const pf_test_t multipart_tests[];
 extern const pf_test_t file_tests[];
 extern const pf_test_t static_tests[];
 extern const pf_test_t stream_tests[];
+extern const pf_test_t security_tests[];
 
 /* Helpers (helpers.c) */
 

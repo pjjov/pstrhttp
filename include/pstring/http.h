@@ -565,7 +565,11 @@ PSTR_API const pstring_t *pstrhttp_cookie(
 /** Returns the buffered request body. Empty for streamed bodies. */
 PSTR_API const pstring_t *pstrhttp_body(pstrhttp_ctx_t *ctx);
 
-/** Returns the token of an `Authorization: Bearer` header, or NULL. */
+/** Returns the token of an `Authorization: Bearer` header, or NULL.
+    The scheme is case-insensitive and the token must be a b64token
+    (RFC 6750); NULL as well if there are several `Authorization` headers.
+    Compare it with `pstrhttp_secure_equal`.
+*/
 PSTR_API const pstring_t *pstrhttp_bearer(pstrhttp_ctx_t *ctx);
 
 /** Returns non-zero if the client has disconnected, or shutdown gave up
@@ -853,9 +857,14 @@ PSTR_API int pstrhttp_use_cors(
     pstrhttp_node_t *node, const struct pstrhttp_cors *options
 );
 
-/** Adds common security headers under `node`: `X-Content-Type-Options`,
-    `Referrer-Policy`, `X-Frame-Options`, and `Strict-Transport-Security`
-    on TLS connections. `csp` sets `Content-Security-Policy` (may be NULL).
+/** Adds common security headers under `node`, in an AFTER hook, to
+    responses that don't have them yet (so handlers can override them):
+    `X-Content-Type-Options: nosniff`,
+    `Referrer-Policy: strict-origin-when-cross-origin`,
+    `X-Frame-Options: SAMEORIGIN`, and on secure connections
+    (`pstrhttp_is_secure`) `Strict-Transport-Security: max-age=31536000`.
+    `csp` sets `Content-Security-Policy` (may be NULL); a value that isn't
+    a valid header value is EINVAL.
 */
 PSTR_API int pstrhttp_use_security_headers(
     pstrhttp_node_t *node, const char *csp
@@ -869,7 +878,8 @@ PSTR_API int pstrhttp_use_rate_limit(
 );
 
 /** Compares two strings in time that depends only on their lengths, for
-    tokens and password hashes. Returns non-zero if they are equal.
+    tokens and password hashes. Returns non-zero if they are equal; NULL
+    is equal to nothing.
 */
 PSTR_API int pstrhttp_secure_equal(const pstring_t *a, const pstring_t *b);
 

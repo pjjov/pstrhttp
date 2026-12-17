@@ -24,6 +24,7 @@ tests = executable(
     'request.c',
     'response.c',
     'router.c',
+    'security.c',
     'static.c',
     'stream.c',
     'tree.c',
