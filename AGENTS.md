@@ -42,6 +42,8 @@ src/file.c                      send_fd/send_file: validators, conditionals,
 src/static.c                    static file trees (dotfiles, symlinks, index)
 src/stream.c                    streamed responses: queue, back-pressure,
                                 SSE, sleep/kick handshake with the backend
+src/security.c                  CORS, security headers, rate limits, trusted
+                                proxies, `secure_equal`
 src/backend/<name>.c            one file per backend (dispatch = in-process tests,
                                 microhttpd = libmicrohttpd >= 1.0)
 src/backend/stub.c              placeholders until a backend is implemented
@@ -99,6 +101,12 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
   across user code.
 - Builder functions record errors in the server (sticky error) and log a
   message naming the call and path; they never crash on a NULL node.
+  Builders outside tree.c start with `pstrhttp__usable` and report with
+  `pstrhttp__fail_at`, like the others.
+- Built-in middleware adds hooks with `pstrhttp__use(node, phase, fn,
+  data, call)`; the hook reads its settings from `ctx->hookData`, set by
+  the pipeline for the hook that is running. State that must be freed
+  with the server is attached as a keyed value with a destructor.
 - Strings are `pstring_t`. Request data handed to users is a slice valid
   until the end of the exchange; anything kept longer is copied.
 - Containers are libiter (`vec`, `dict`, `btree`, `list`, `channel`, `mpsc`,
