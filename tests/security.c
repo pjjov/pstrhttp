@@ -259,12 +259,190 @@ static int test_security_headers_invalid(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+/* ------------------------------------------------------------------------ */
+/* Trusted proxies                                                          */
+/* ------------------------------------------------------------------------ */
+
+static int h_client(pstrhttp_ctx_t *ctx) {
+    const pstring_t *addr = pstrhttp_remote_addr(ctx);
+    pstring_t *body = pstrhttp_res_body(ctx);
+
+    return pstrfmt(body, "%P %d", addr, pstrhttp_is_secure(ctx)) ? -ENOMEM
+                                                                 : PSTRHTTP_END;
+}
+
+static int init_client(pstrhttp_node_t *root, void *user) {
+    (void)user;
+    pstrhttp_use_security_headers(root, NULL);
+    pstrhttp_route(root, PSTRHTTP_GET, "/", h_client);
+    return 0;
+}
+
+/* Sends up to two headers; checks "address secure". */
+static bool client_is(
+    pstrhttp_t *srv,
+    const char *n1,
+    const char *v1,
+    const char *n2,
+    const char *v2,
+    const char *want
+) {
+    struct pstrhttp_header h[2] = { { n1, v1 }, { n2, v2 } };
+    struct pstrhttp_response res;
+    bool ok;
+
+    send(srv, "GET", "/", h, n2 ? 2 : n1 ? 1 : 0, &res);
+    ok = res.status == 200 && test_body_is(&res, want);
+    if (!ok)
+        fprintf(
+            stderr,
+            "# %s: %s / %s: %s -> %d \"%.*s\", expected \"%s\"\n",
+            n1 ? n1 : "-",
+            v1 ? v1 : "-",
+            n2 ? n2 : "-",
+            v2 ? v2 : "-",
+            res.status,
+            (int)pstrlen(&res.body),
+            pstrbuf(&res.body),
+            want
+        );
+    pstrhttp_response_free(&res);
+    return ok;
+}
+
+static int test_proxy_untrusted(int seed, int i) {
+    pstrhttp_t *srv = build(init_client, 0);
+    (void)seed, (void)i;
+
+    PF_ASSERT_ALWAYS(client_is(
+        srv,
+        "X-Forwarded-For",
+        "1.2.3.4",
+        "Forwarded",
+        "for=5.6.7.8;proto=https",
+        "127.0.0.1 0"
+    ));
+    test_free(srv);
+    return PF_TEST_PASS;
+}
+
+static int test_proxy_x_forwarded(int seed, int i) {
+    static const char *const xff = "X-Forwarded-For",
+                             *const xfp = "X-Forwarded-Proto";
+    pstrhttp_t *srv = build(init_client, PSTRHTTP_OPT_TRUST_PROXY);
+    struct pstrhttp_response res;
+    (void)seed, (void)i;
+
+    PF_ASSERT_ALWAYS(client_is(srv, NULL, NULL, NULL, NULL, "127.0.0.1 0"));
+    /* The last entry is the one the proxy added. */
+    PF_ASSERT_ALWAYS(
+        client_is(srv, xff, "6.6.6.6, 10.0.0.2", NULL, NULL, "10.0.0.2 0")
+    );
+    PF_ASSERT_ALWAYS(client_is(
+        srv, xff, "6.6.6.6", xff, "7.7.7.7, 10.0.0.3:8080", "10.0.0.3 0"
+    ));
+    PF_ASSERT_ALWAYS(
+        client_is(srv, xff, " 2001:db8::1 ", NULL, NULL, "2001:db8::1 0")
+    );
+    PF_ASSERT_ALWAYS(
+        client_is(srv, xff, "[2001:db8::2]:443", NULL, NULL, "2001:db8::2 0")
+    );
+    PF_ASSERT_ALWAYS(
+        client_is(srv, xff, "10.0.0.4", xfp, "https", "10.0.0.4 1")
+    );
+    PF_ASSERT_ALWAYS(
+        client_is(srv, xfp, "http, HTTPS", NULL, NULL, "127.0.0.1 1")
+    );
+    PF_ASSERT_ALWAYS(client_is(srv, xfp, "ftp", NULL, NULL, "127.0.0.1 0"));
+
+    /* Not addresses: the connection's address stays. */
+    static const char *const bad[] = {
+        "unknown",
+        "256.1.1.1",
+        "1.2.3",
+        "1.2.3.4.5",
+        "1.2.3.4:",
+        "1.2.3.4:x",
+        "1.2.3.4:123456",
+        "[::1",
+        "[::1]x",
+        "::g",
+        "a b",
+        "",
+        "1.2.3.4 ,",
+        "2001:db8::1%eth0",
+        "[1.2.3.4]",
+    };
+    for (size_t k = 0; k < sizeof(bad) / sizeof(*bad); k++)
+        PF_ASSERT_ALWAYS(
+            client_is(srv, xff, bad[k], NULL, NULL, "127.0.0.1 0")
+        );
+
+    /* HSTS follows the forwarded scheme. */
+    {
+        struct pstrhttp_header h = { xfp, "https" };
+        send(srv, "GET", "/", &h, 1, &res);
+        PF_ASSERT_ALWAYS(
+            header_is(&res, "Strict-Transport-Security", "max-age=31536000")
+        );
+        pstrhttp_response_free(&res);
+    }
+
+    test_free(srv);
+    return PF_TEST_PASS;
+}
+
+static int test_proxy_forwarded(int seed, int i) {
+    static const char *const fwd = "Forwarded";
+    pstrhttp_t *srv = build(init_client, PSTRHTTP_OPT_TRUST_PROXY);
+    (void)seed, (void)i;
+
+    PF_ASSERT_ALWAYS(client_is(
+        srv,
+        fwd,
+        "for=192.0.2.60;proto=http;by=203.0.113.43, "
+        "For=\"[2001:db8:cafe::17]:4711\";Proto=HTTPS",
+        NULL,
+        NULL,
+        "2001:db8:cafe::17 1"
+    ));
+    PF_ASSERT_ALWAYS(client_is(
+        srv, fwd, "for=1.1.1.1", fwd, "for=2.2.2.2 ; proto=http", "2.2.2.2 0"
+    ));
+    /* Commas and semicolons in quoted strings don't split. */
+    PF_ASSERT_ALWAYS(client_is(
+        srv, fwd, "for=\"x,y;z\", for=\"3.3.3.3:80\"", NULL, NULL, "3.3.3.3 0"
+    ));
+    PF_ASSERT_ALWAYS(client_is(
+        srv, fwd, "for=4.4.4.4;by=\"a;b\";proto=https", NULL, NULL, "4.4.4.4 1"
+    ));
+    /* Forwarded wins over X-Forwarded-For, even without `for`. */
+    PF_ASSERT_ALWAYS(client_is(
+        srv, fwd, "by=10.0.0.1", "X-Forwarded-For", "5.5.5.5", "127.0.0.1 0"
+    ));
+    /* Obfuscated, unknown and malformed values are ignored. */
+    static const char *const bad[] = {
+        "for=_hidden", "for=unknown", "for=\"1.2.3.4",  "for=\"1.2.\\3.4\"",
+        "for",         "=1.2.3.4",    "for=\"[::1]\"x", "for=1.2.3.4, ",
+    };
+    for (size_t k = 0; k < sizeof(bad) / sizeof(*bad); k++)
+        PF_ASSERT_ALWAYS(
+            client_is(srv, fwd, bad[k], NULL, NULL, "127.0.0.1 0")
+        );
+
+    test_free(srv);
+    return PF_TEST_PASS;
+}
+
 /* clang-format off */
 const pf_test_t security_tests[] = {
     { test_secure_equal, "secure_equal" },
     { test_bearer, "bearer" },
     { test_security_headers, "security_headers" },
     { test_security_headers_invalid, "security_headers_invalid" },
+    { test_proxy_untrusted, "proxy_untrusted" },
+    { test_proxy_x_forwarded, "proxy_x_forwarded" },
+    { test_proxy_forwarded, "proxy_forwarded" },
     { 0 },
 };
 /* clang-format on */

@@ -470,6 +470,12 @@ int pstrhttp__ctx_strdup(
 /** Compares ASCII strings ignoring case, for header names. */
 bool pstrhttp__casecmp(const pstring_t *a, const char *b, size_t length);
 
+/* Security (security.c) */
+
+/** With `PSTRHTTP_OPT_TRUST_PROXY`: takes the client address and scheme
+    from `Forwarded` or `X-Forwarded-For`/`-Proto`. */
+void pstrhttp__proxy_apply(pstrhttp_ctx_t *ctx);
+
 /* Response (response.c) */
 
 /** Returns the reason phrase of a status, "Unknown" if there is none. */

@@ -260,6 +260,8 @@ static int begin(pstrhttp_ctx_t *ctx, const struct pstrhttp__request *req) {
 
     ctx->method = pstrhttp__method_bit(&ctx->methodName);
     ctx->secure = req->secure;
+    if (ctx->srv->opt.flags & PSTRHTTP_OPT_TRUST_PROXY)
+        pstrhttp__proxy_apply(ctx);
 
     if (route(ctx))
         return ENOMEM;

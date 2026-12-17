@@ -137,8 +137,12 @@ enum pstrhttp_opt_flags {
     PSTRHTTP_OPT_SOCKET = 1u << 0,
     /** Listen on IPv6 (dual stack where supported). */
     PSTRHTTP_OPT_IPV6 = 1u << 1,
-    /** Take the client address from `Forwarded`/`X-Forwarded-For`.
-        Only enable behind a reverse proxy you control. */
+    /** Take the client address and scheme from the last element of the
+        last `Forwarded` header, or without one from the last entries of
+        `X-Forwarded-For` and `X-Forwarded-Proto`: the ones the nearest
+        proxy added. Values that aren't IP addresses (or `http`/`https`)
+        are ignored. Only enable behind a reverse proxy you control, which
+        must add or replace these headers. */
     PSTRHTTP_OPT_TRUST_PROXY = 1u << 2,
 };
 
@@ -517,10 +521,11 @@ PSTR_API const pstring_t *pstrhttp_url(pstrhttp_ctx_t *ctx);
 /** Returns the decoded and normalized path used for routing. */
 PSTR_API const pstring_t *pstrhttp_path(pstrhttp_ctx_t *ctx);
 
-/** Returns the client address, as text. */
+/** Returns the client address, as text (see `PSTRHTTP_OPT_TRUST_PROXY`). */
 PSTR_API const pstring_t *pstrhttp_remote_addr(pstrhttp_ctx_t *ctx);
 
-/** Returns non-zero if the connection uses TLS. */
+/** Returns non-zero if the connection uses TLS, or with
+    `PSTRHTTP_OPT_TRUST_PROXY`, if the proxy says the request did. */
 PSTR_API int pstrhttp_is_secure(pstrhttp_ctx_t *ctx);
 
 /** Returns a path parameter, or NULL. */
