@@ -44,6 +44,11 @@ src/stream.c                    streamed responses: queue, back-pressure,
                                 SSE, sleep/kick handshake with the backend
 src/security.c                  CORS, security headers, rate limits, trusted
                                 proxies, `secure_equal`
+src/wsframe.{c,h}               RFC 6455 frame parser, UTF-8 validator, SHA-1
+                                and handshake accept key
+src/ws.c                        WebSocket handshake checks and the per-server
+                                WebSocket thread (poller, send queues, ping,
+                                close handshake, shutdown)
 src/backend/<name>.c            one file per backend (dispatch = in-process tests,
                                 microhttpd = libmicrohttpd >= 1.0)
 src/backend/stub.c              placeholders until a backend is implemented
@@ -149,6 +154,13 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
   to sleep, and `kick` only ever hits a sleeping (parked) one. Shutdown
   closes streams with atomics only and never calls user code under a
   backend lock.
+- WebSocket connections live on one loop thread per server
+  (`src/ws.c`): every `pstrhttp_ws_vt` callback runs there. A backend's
+  `upgrade` writes the 101 and calls `pstrhttp__ws_attach`; the loop
+  ends the exchange after `open` and calls the backend's `release`
+  exactly once, from that thread. Other threads only queue frames under
+  the connection's lock and schedule it; a connection is freed only by
+  the loop, after `close` returned.
 - `pstrhttp_stop` only touches lock-free atomics and the backend's
   async-signal-safe wake.
 - Core code never includes a backend library header. Backend-specific

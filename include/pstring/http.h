@@ -215,10 +215,13 @@ struct pstrhttp_limits {
     size_t maxHeaders;     /** Bytes of the request line and headers (16 KiB) */
     size_t maxConnections; /** Simultaneous connections */
     size_t maxPerAddress;  /** Simultaneous connections from one address */
-    size_t maxWsMessage;   /** Bytes of one WebSocket message (1 MiB) */
+    size_t maxWsMessage;   /** Bytes of one WebSocket message, either
+                               way (1 MiB) */
     unsigned headerTimeoutMs; /** Time to receive the request headers */
     unsigned bodyTimeoutMs;   /** Time between two body chunks */
-    unsigned idleTimeoutMs;   /** Keep-alive time between requests */
+    unsigned idleTimeoutMs;   /** Keep-alive time between requests, and
+                                  WebSocket silence: a ping after half,
+                                  dropped after all of it (60 s) */
 };
 
 /** TLS settings. TLS is enabled when `certFile` is set. */
@@ -795,15 +798,39 @@ enum pstrhttp_ws_type {
     PSTRHTTP_WS_BINARY = 2,
 };
 
-/** WebSocket callbacks. Calls for one connection never overlap. */
+/*  A WebSocket endpoint answers `GET` handshakes (RFC 6455, version 13,
+    no body) like a route: BEFORE hooks run first, so guards, rate limits
+    and `Origin` checks belong there (browsers don't apply CORS to
+    WebSockets, so a cookie-authenticated endpoint must check `Origin`
+    itself). Hooks may add headers to the 101, such as a chosen
+    `Sec-WebSocket-Protocol`; subprotocols and extensions are not
+    negotiated by the library (no compression). An AFTER hook may replace
+    the 101 with another response. Malformed handshakes get 400, a plain
+    request or another version 426, and backends without WebSockets 501
+    (`pstrhttp_dispatch` among them; `pstrhttp_open` refuses a tree with
+    WebSocket endpoints on such a backend with ENOTSUP).
+
+    Every connection of a server is served by one thread of its own: the
+    callbacks of all connections run there, one at a time, and must not
+    block. Pings are answered by the library, which also pings quiet
+    connections (see `limits.idleTimeoutMs`). Messages over
+    `limits.maxWsMessage` close the connection with 1009, invalid text
+    with 1007, protocol errors with 1002. `pstrhttp_stop` sends 1001
+    (going away) to every client and drops those still open at the stop
+    timeout. */
+
+/** WebSocket callbacks, all optional. */
 struct pstrhttp_ws_vt {
     /** Called after the upgrade. `ctx` is the upgrade request, whose
-        BEFORE hooks have run, and is valid only during this call.
-        Returns `0` to accept, or an errno code to close. */
+        values (`pstrhttp_get`) are still there, and is valid only during
+        this call. Messages may be sent from here. Returns `0` to accept,
+        or an errno code to close with 1008 (then `close` isn't called).
+    */
     int (*open)(pstrhttp_ws_t *ws, pstrhttp_ctx_t *ctx);
 
-    /** Called for each complete message.
-        Returns `0`, or an errno code to close. */
+    /** Called for each complete message; text is valid UTF-8. `data` is
+        valid during the call. Returns `0`, or an errno code to close
+        with 1011. */
     int (*message)(
         pstrhttp_ws_t *ws,
         enum pstrhttp_ws_type type,
@@ -811,7 +838,11 @@ struct pstrhttp_ws_vt {
         size_t length
     );
 
-    /** Called once when the connection closes. `ws` is invalid after. */
+    /** Called once when an accepted connection ends, also when the
+        server closes. `code` and `reason` are the peer's close frame
+        (1005 if it had no code), else ours if the peer left after it,
+        else 1006 (gone without a close) or 1001 (server closing).
+        `ws` is invalid after this returns. */
     void (*close)(pstrhttp_ws_t *ws, int code, const pstring_t *reason);
 };
 
@@ -820,8 +851,12 @@ PSTR_API pstrhttp_node_t *pstrhttp_ws(
     pstrhttp_node_t *parent, const char *path, const struct pstrhttp_ws_vt *vt
 );
 
-/** Queues a message. Callable from any thread until `close` is called.
-    Errors: EAGAIN (queue full), EPIPE (closed), EMSGSIZE.
+/** Queues a copy of a message. Callable from any thread until the
+    `close` callback returns. A message to an empty queue always fits;
+    otherwise the queue holds 256 messages or 1 MiB.
+    Errors: EAGAIN (queue full: try again later), EPIPE (closing or
+    closed), EMSGSIZE (over `limits.maxWsMessage`), EINVAL (bad type, or
+    text that isn't valid UTF-8), ENOMEM.
 */
 PSTR_API int pstrhttp_ws_send(
     pstrhttp_ws_t *ws,
@@ -830,7 +865,11 @@ PSTR_API int pstrhttp_ws_send(
     size_t length
 );
 
-/** Starts the closing handshake. Callable from any thread. */
+/** Starts the closing handshake: queued messages go out first, later
+    sends fail with EPIPE, and the peer has 5 seconds to answer. Codes
+    that can't be sent become 1000; the reason is cut to 123 bytes at a
+    character boundary, and dropped unless valid UTF-8. Only the first
+    call counts. Callable from any thread, like `pstrhttp_ws_send`. */
 PSTR_API void pstrhttp_ws_close(
     pstrhttp_ws_t *ws, int code, const char *reason
 );
