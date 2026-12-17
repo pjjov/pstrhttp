@@ -42,6 +42,18 @@
       exchange again, which queues the response or parks; or queue the
       held response.
 
+    A WebSocket handshake ends with a 101 made by
+    `MHD_create_response_for_upgrade`, held for the final call like any
+    response without a body. Once it is written, libmicrohttpd calls
+    `on_upgrade` with the socket, which goes to the WebSocket thread
+    (ws.c); that thread ends the exchange, and its release closes the
+    connection with `MHD_UPGRADE_ACTION_CLOSE`, after which libmicrohttpd
+    calls `completed`. The connection is busy from the 101 until the
+    release (or until `completed`, if the 101 never went out), since
+    libmicrohttpd must not stop with upgraded connections open. Shutdown
+    sends WebSocket clients a going-away close first, and drops them at
+    the stop timeout.
+
     A streamed response is a callback response (chunked with HTTP/1.1)
     that outlives the exchange: the content reader pulls from the stream
     and, when it is empty, suspends the connection and then goes to
@@ -143,6 +155,11 @@ struct req {
     struct MHD_Response *held; /** In REQ_HELD */
     unsigned heldStatus;
     size_t discarded;
+    /** A 101 is held or queued: the exchange waits for `on_upgrade`.
+        Counted in `m->busy` until the release, or `completed`. */
+    pstrhttp_ctx_t *upgrading;
+    bool upgraded; /** `on_upgrade` ran: `urh` is set */
+    struct MHD_UpgradeResponseHandle *urh;
     size_t size;      /** Of this allocation */
     size_t uriLength; /** The raw target follows the struct */
 };
@@ -199,6 +216,14 @@ static void busy_leave(struct req *r) {
         return;
 
     r->busy = false;
+    pf_mtx_lock(&m->lock);
+    if (--m->busy == 0)
+        pf_cnd_broadcast(&m->idle);
+    pf_mtx_unlock(&m->lock);
+}
+
+/* Ends the busy count of an upgrade (see `mhd_upgrade`). */
+static void upgrade_leave(struct mhd *m) {
     pf_mtx_lock(&m->lock);
     if (--m->busy == 0)
         pf_cnd_broadcast(&m->idle);
@@ -486,6 +511,14 @@ static void completed(
         pstrhttp__exchange_done(r->ctx);
         r->ctx = NULL;
     }
+    /* A 101 that never went out. After `on_upgrade` this runs once the
+       WebSocket thread released the connection. */
+    if (r->upgrading) {
+        pstrhttp__exchange_aborted(r->upgrading);
+        pstrhttp__exchange_done(r->upgrading);
+        r->upgrading = NULL;
+        upgrade_leave(m);
+    }
     busy_leave(r);
     if (r->held)
         MHD_destroy_response(r->held);
@@ -675,6 +708,79 @@ static int mhd_send(pstrhttp_ctx_t *ctx) {
     return error;
 }
 
+/* The WebSocket thread is done with the connection. */
+static void ws_release(void *data) {
+    struct req *r = data;
+    struct mhd *m = r->m;
+
+    /* `r` is freed by `completed` from here on; `m` lives while the
+       upgrade is busy. */
+    MHD_upgrade_action(r->urh, MHD_UPGRADE_ACTION_CLOSE);
+    upgrade_leave(m);
+}
+
+/* The 101 was written: the connection is ours. */
+static void on_upgrade(
+    void *cls,
+    struct MHD_Connection *connection,
+    void *reqCls,
+    const char *extra,
+    size_t extraLength,
+    MHD_socket sock,
+    struct MHD_UpgradeResponseHandle *urh
+) {
+    struct req *r = cls;
+    pstrhttp_ctx_t *ctx = r->upgrading;
+    (void)connection, (void)reqCls;
+
+    r->upgrading = NULL;
+    r->upgraded = true;
+    r->urh = urh;
+    pstrhttp__ws_attach(
+        ctx, (pf_socket_t)sock, extra, extraLength, ws_release, r
+    );
+}
+
+static int mhd_upgrade(pstrhttp_ctx_t *ctx) {
+    struct req *r = ctx->conn;
+    struct mhd *m = r->m;
+    struct MHD_Response *res;
+
+    res = MHD_create_response_for_upgrade(on_upgrade, r);
+    if (!res) {
+        r->state = REQ_FAILED;
+        r->ctx = NULL;
+        pstrhttp__exchange_done(ctx);
+        return ENOMEM;
+    }
+    /* `Connection: Upgrade` is ours to send, among the rest. */
+    VECFOREACH(ctx->resHeaders, h) {
+        if (MHD_add_response_header(res, pstrbuf(&h->name), pstrbuf(&h->value))
+            == MHD_NO)
+            pstrhttp_log(
+                ctx,
+                PSTRHTTP_LOG_WARN,
+                "microhttpd refused response header %.*s",
+                (int)pstrlen(&h->name),
+                pstrbuf(&h->name)
+            );
+    }
+
+    /* Shutdown can't be past waiting: this exchange is busy. */
+    pf_mtx_lock(&m->lock);
+    m->busy++;
+    pf_mtx_unlock(&m->lock);
+
+    /* A handshake has no body, so the 101 waits for the final call:
+       queued early, libmicrohttpd would close instead of upgrading. */
+    r->upgrading = ctx;
+    r->ctx = NULL;
+    r->held = res;
+    r->heldStatus = MHD_HTTP_SWITCHING_PROTOCOLS;
+    r->state = REQ_HELD;
+    return 0;
+}
+
 static int mhd_park(pstrhttp_ctx_t *ctx) {
     struct req *r = ctx->conn;
     struct mhd *m = r->m;
@@ -767,6 +873,17 @@ static int configure(struct mhd *m) {
 
     m->flags = MHD_USE_INTERNAL_POLLING_THREAD | MHD_USE_AUTO
         | MHD_ALLOW_SUSPEND_RESUME | MHD_USE_ERROR_LOG;
+    if (srv->hasWs) {
+        if (MHD_is_feature_supported(MHD_FEATURE_UPGRADE) != MHD_YES) {
+            pstrhttp__log(
+                srv,
+                PSTRHTTP_LOG_ERROR,
+                "libmicrohttpd was built without upgrade support"
+            );
+            return ENOTSUP;
+        }
+        m->flags |= MHD_ALLOW_UPGRADE;
+    }
 
     if (bopt) {
         /* One connection per thread can't suspend, and the daemon
@@ -1051,8 +1168,10 @@ static int64_t now_ms(void) {
 static void shutdown_daemon(struct mhd *m) {
     int64_t start = now_ms();
 
-    /* Stop accepting; the listening socket stays ours. */
+    /* Stop accepting; the listening socket stays ours. WebSocket
+       clients are asked to leave. */
     MHD_quiesce_daemon(m->daemon);
+    pstrhttp__ws_going_away(m->srv);
 
     /* Let parked exchanges and running steps finish, and keep the others
        from starting again: they get their connection closed. Past the
@@ -1068,6 +1187,8 @@ static void shutdown_daemon(struct mhd *m) {
         struct timespec deadline;
 
         if (left <= 0) {
+            /* Only sets a flag: the releases take our lock later. */
+            pstrhttp__ws_abort(m->srv);
             cancel_parked(m);
             if (!m->busy)
                 break;
@@ -1149,7 +1270,7 @@ const struct pstrhttp__backend pstrhttp__backend_microhttpd = {
     .name = "microhttpd",
     .id = PSTRHTTP_BACKEND_MICROHTTPD,
     .caps = PSTRHTTP__CAP_TLS | PSTRHTTP__CAP_SUSPEND | PSTRHTTP__CAP_SOCKET
-        | PSTRHTTP__CAP_FD | PSTRHTTP__CAP_STREAM,
+        | PSTRHTTP__CAP_FD | PSTRHTTP__CAP_STREAM | PSTRHTTP__CAP_WS,
     .create = mhd_create,
     .destroy = mhd_destroy,
     .run = mhd_run,
@@ -1161,7 +1282,7 @@ const struct pstrhttp__backend pstrhttp__backend_microhttpd = {
     .park = mhd_park,
     .unpark = mhd_unpark,
     .kick = mhd_kick,
-    .upgrade = pstrhttp__stub_ctx,
+    .upgrade = mhd_upgrade,
 };
 
 /* ------------------------------------------------------------------------ */

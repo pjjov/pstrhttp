@@ -443,10 +443,34 @@ static int serve_file(pstrhttp_ctx_t *ctx) {
     return pstrhttp_send_file(ctx, file_path, 0);
 }
 
+/* WebSocket echo; "bye" makes the server close. */
+static int ws_echo(
+    pstrhttp_ws_t *ws, enum pstrhttp_ws_type type, const char *data, size_t n
+) {
+    if (n == 3 && memcmp(data, "bye", 3) == 0) {
+        pstrhttp_ws_close(ws, 4000, "bye");
+        return 0;
+    }
+    return pstrhttp_ws_send(ws, type, data, n);
+}
+
+static PF_ATOMIC(int) ws_closed_code;
+
+static void ws_on_close(pstrhttp_ws_t *ws, int code, const pstring_t *reason) {
+    (void)ws, (void)reason;
+    PF_ATOMIC_STORE(&ws_closed_code, code);
+}
+
+static const struct pstrhttp_ws_vt ws_vt = {
+    .message = ws_echo,
+    .close = ws_on_close,
+};
+
 static int init_app(pstrhttp_node_t *root, void *user) {
     pstrhttp_node_t *small, *held;
     (void)user;
 
+    pstrhttp_ws(root, "/ws", &ws_vt);
     pstrhttp_route(root, PSTRHTTP_GET, "/hello", hello);
     pstrhttp_route(root, PSTRHTTP_POST, "/echo", echo);
     pstrhttp_route(root, PSTRHTTP_GET, "/info", info);
@@ -1411,6 +1435,255 @@ static int test_options(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+/* ------------------------------------------------------------------------ */
+/* WebSockets                                                               */
+/* ------------------------------------------------------------------------ */
+
+#define WS_HANDSHAKE                                  \
+    "GET /ws HTTP/1.1\r\n"                            \
+    "Host: localhost\r\n"                             \
+    "Upgrade: websocket\r\n"                          \
+    "Connection: Upgrade\r\n"                         \
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" \
+    "Sec-WebSocket-Version: 13\r\n"                   \
+    "\r\n"
+
+/* Writes a masked client frame to `out`; returns its length. */
+static size_t ws_frame(char *out, unsigned b0, const char *data, size_t n) {
+    static const unsigned char mask[4] = { 0xA1, 0xB2, 0xC3, 0xD4 };
+    size_t k = 0;
+
+    out[k++] = (char)b0;
+    if (n < 126) {
+        out[k++] = (char)(0x80 | n);
+    } else {
+        out[k++] = (char)(0x80 | 126);
+        out[k++] = (char)(n >> 8);
+        out[k++] = (char)n;
+    }
+    memcpy(out + k, mask, 4);
+    k += 4;
+    for (size_t j = 0; j < n; j++)
+        out[k++] = (char)(data[j] ^ mask[j & 3]);
+    return k;
+}
+
+static int ws_send_frame(struct client *c, unsigned b0, const char *data) {
+    char buf[1024];
+    size_t n = ws_frame(buf, b0, data, strlen(data));
+
+    return pf_send(c->s, buf, n, 0) == (pf_ssize_t)n ? 0 : -1;
+}
+
+/* Reads the 101 head; frames that follow stay in the buffer. */
+static int ws_open(struct client *c, const char *request, struct reply *r) {
+    const char *end;
+    size_t headLength;
+
+    if (client_send(c, request))
+        return -1;
+    memset(r, 0, sizeof(*r));
+    while (!(end = head_end(c))) {
+        if (client_fill(c) <= 0)
+            return -1;
+    }
+    headLength = (size_t)(end - c->buf) + 4;
+    if (headLength >= sizeof(r->head)
+        || sscanf(c->buf, "HTTP/1.%*d %d", &r->status) != 1)
+        return -1;
+    memcpy(r->head, c->buf, headLength);
+    consume(c, headLength);
+    return 0;
+}
+
+/* Reads one server frame into `data` (NUL-terminated). Returns the
+   opcode, or -1. */
+static int ws_read(struct client *c, char *data, size_t size) {
+    size_t n, head = 2;
+    int opcode;
+
+    while (c->len < 2) {
+        if (client_fill(c) <= 0)
+            return -1;
+    }
+    n = (unsigned char)c->buf[1] & 0x7F;
+    if (n == 126)
+        head = 4;
+    while (c->len < head) {
+        if (client_fill(c) <= 0)
+            return -1;
+    }
+    if (n == 126)
+        n = ((size_t)(unsigned char)c->buf[2] << 8) | (unsigned char)c->buf[3];
+    if (n >= size || n == 127)
+        return -1;
+    while (c->len < head + n) {
+        if (client_fill(c) <= 0)
+            return -1;
+    }
+    opcode = c->buf[0] & 0x0F;
+    memcpy(data, c->buf + head, n);
+    data[n] = '\0';
+    consume(c, head + n);
+    return opcode;
+}
+
+/* The server closed the connection. */
+static bool ws_eof(struct client *c) {
+    char data[256];
+    return ws_read(c, data, sizeof(data)) == -1 && c->len == 0;
+}
+
+static int test_ws(int seed, int i) {
+    char request[sizeof(WS_HANDSHAKE) + 16], data[512];
+    struct client c;
+    struct reply r;
+    pstrhttp_t *srv;
+    size_t n;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+    PF_ATOMIC_STORE(&ws_closed_code, 0);
+
+    /* Not a handshake: 426 says what it takes. */
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(port, "GET /ws HTTP/1.1\r\nHost: x\r\n\r\n", &r), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 426);
+    PF_ASSERT_ALWAYS_STR_EQ(reply_header(&r, "Upgrade"), "websocket");
+
+    /* A request first, then the handshake on the same connection, with
+       a frame in the same packet. */
+    PF_ASSERT_ALWAYS_EQ(client_open(&c, port), 0);
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(&c, "GET /hello HTTP/1.1\r\nHost: x\r\n\r\n"), 0
+    );
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+
+    n = strlen(WS_HANDSHAKE);
+    memcpy(request, WS_HANDSHAKE, n);
+    n += ws_frame(request + n, 0x81, "early", 5);
+    request[n] = '\0';
+    PF_ASSERT_ALWAYS_EQ(ws_open(&c, request, &r), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 101);
+    PF_ASSERT_ALWAYS_STR_EQ(
+        reply_header(&r, "Sec-WebSocket-Accept"), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    );
+    PF_ASSERT_ALWAYS_STR_EQ(reply_header(&r, "Upgrade"), "websocket");
+    PF_ASSERT_ALWAYS_NULL(reply_header(&r, "Content-Length"));
+    PF_ASSERT_ALWAYS_EQ(ws_read(&c, data, sizeof(data)), 1);
+    PF_ASSERT_ALWAYS_STR_EQ(data, "early");
+
+    /* Echo, a 16-bit length, ping. */
+    PF_ASSERT_ALWAYS_EQ(ws_send_frame(&c, 0x81, "hello"), 0);
+    PF_ASSERT_ALWAYS_EQ(ws_read(&c, data, sizeof(data)), 1);
+    PF_ASSERT_ALWAYS_STR_EQ(data, "hello");
+    memset(data, 'x', 300);
+    data[300] = '\0';
+    PF_ASSERT_ALWAYS_EQ(ws_send_frame(&c, 0x82, data), 0);
+    PF_ASSERT_ALWAYS_EQ(ws_read(&c, data, sizeof(data)), 2);
+    PF_ASSERT_ALWAYS_EQ(strlen(data), 300);
+    PF_ASSERT_ALWAYS_EQ(ws_send_frame(&c, 0x89, "p"), 0);
+    PF_ASSERT_ALWAYS_EQ(ws_read(&c, data, sizeof(data)), 10);
+    PF_ASSERT_ALWAYS_STR_EQ(data, "p");
+
+    /* The server closes; the client answers. */
+    PF_ASSERT_ALWAYS_EQ(ws_send_frame(&c, 0x81, "bye"), 0);
+    PF_ASSERT_ALWAYS_EQ(ws_read(&c, data, sizeof(data)), 8);
+    PF_ASSERT_ALWAYS_EQ(
+        memcmp(
+            data,
+            "\x0F\xA0"
+            "bye",
+            5
+        ),
+        0
+    );
+    PF_ASSERT_ALWAYS_EQ(ws_send_frame(&c, 0x88, ""), 0);
+    PF_ASSERT_ALWAYS(ws_eof(&c));
+    client_close(&c);
+
+    /* The client closes. */
+    PF_ASSERT_ALWAYS_EQ(client_open(&c, port), 0);
+    PF_ASSERT_ALWAYS_EQ(ws_open(&c, WS_HANDSHAKE, &r), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 101);
+    PF_ASSERT_ALWAYS_EQ(ws_send_frame(&c, 0x88, "\x03\xE8"), 0);
+    PF_ASSERT_ALWAYS_EQ(ws_read(&c, data, sizeof(data)), 8);
+    PF_ASSERT_ALWAYS(ws_eof(&c));
+    client_close(&c);
+    for (int k = 0; k < 100 && PF_ATOMIC_LOAD(&ws_closed_code) != 1000; k++)
+        sleep_ms(10);
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&ws_closed_code), 1000);
+
+    /* A handshake with a body is refused (and libmicrohttpd closes). */
+    PF_ASSERT_ALWAYS_EQ(
+        fetch(
+            port,
+            "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            "Sec-WebSocket-Version: 13\r\nContent-Length: 2\r\n\r\nhi",
+            &r
+        ),
+        0
+    );
+    PF_ASSERT_ALWAYS_EQ(r.status, 400);
+
+    pstrhttp_stop(srv, 0);
+    pstrhttp_close(srv);
+    return PF_TEST_PASS;
+}
+
+/* Shutdown: a client that answers the going-away close, and one that
+   doesn't and is dropped at the stop timeout. */
+static int test_ws_stop(int seed, int i) {
+    struct pstrhttp_opt opt;
+    struct runner rn = { 0 };
+    struct client a, b;
+    struct reply r;
+    pf_thrd_t thread;
+    char data[256];
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    base_options(&opt);
+    rn.srv = pstrhttp_open(&opt);
+    PF_ASSERT_ALWAYS_NOT_NULL(rn.srv);
+    port = pstrhttp_port(rn.srv);
+    PF_ASSERT_ALWAYS_EQ(
+        pf_thrd_create(&thread, run_thread, &rn), pf_thrd_success
+    );
+
+    PF_ASSERT_ALWAYS_EQ(client_open(&a, port), 0);
+    PF_ASSERT_ALWAYS_EQ(ws_open(&a, WS_HANDSHAKE, &r), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 101);
+    PF_ASSERT_ALWAYS_EQ(client_open(&b, port), 0);
+    PF_ASSERT_ALWAYS_EQ(ws_open(&b, WS_HANDSHAKE, &r), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 101);
+
+    pstrhttp_stop(rn.srv, 300);
+    PF_ASSERT_ALWAYS_EQ(ws_read(&a, data, sizeof(data)), 8);
+    PF_ASSERT_ALWAYS_EQ(memcmp(data, "\x03\xE9", 2), 0);
+    PF_ASSERT_ALWAYS_EQ(ws_read(&b, data, sizeof(data)), 8);
+    PF_ASSERT_ALWAYS_EQ(ws_send_frame(&a, 0x88, "\x03\xE9"), 0);
+    PF_ASSERT_ALWAYS(ws_eof(&a));
+
+    /* `b` stays quiet: dropped at the timeout, then run returns. */
+    PF_ASSERT_ALWAYS(ws_eof(&b));
+    pf_thrd_join(thread, NULL);
+    PF_ASSERT_ALWAYS_EQ(rn.result, 0);
+
+    pstrhttp_close(rn.srv);
+    client_close(&a);
+    client_close(&b);
+    return PF_TEST_PASS;
+}
+
 const pf_test_t microhttpd_tests[] = {
     { test_get, "get" },
     { test_errors, "errors" },
@@ -1430,5 +1703,7 @@ const pf_test_t microhttpd_tests[] = {
     { test_workers, "workers" },
     { test_user_socket, "user_socket" },
     { test_options, "options" },
+    { test_ws, "ws" },
+    { test_ws_stop, "ws_stop" },
     { 0 },
 };
