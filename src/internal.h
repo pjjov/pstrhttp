@@ -476,6 +476,9 @@ bool pstrhttp__casecmp(const pstring_t *a, const char *b, size_t length);
     from `Forwarded` or `X-Forwarded-For`/`-Proto`. */
 void pstrhttp__proxy_apply(pstrhttp_ctx_t *ctx);
 
+/** Addresses tracked by the rate limits of `node`, for tests. */
+size_t pstrhttp__rate_limit_count(const pstrhttp_node_t *node);
+
 /* Response (response.c) */
 
 /** Returns the reason phrase of a status, "Unknown" if there is none. */

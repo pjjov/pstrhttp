@@ -875,8 +875,13 @@ PSTR_API int pstrhttp_use_security_headers(
     pstrhttp_node_t *node, const char *csp
 );
 
-/** Limits each client address to `requests` per `windowMs` under `node`,
-    answering 429 with `Retry-After` beyond that.
+/** Limits each client address (`pstrhttp_remote_addr`) to `requests`
+    per `windowMs` under `node`, in a BEFORE hook, answering 429 with
+    `Retry-After` beyond that. A client may send `requests` at once, then
+    one every `windowMs / requests`. Nested limits all apply, each with
+    its own count. Each limit tracks up to 65536 addresses; when that
+    fills up, the ones closest to their full allowance are forgotten
+    first. Both arguments must be non-zero (EINVAL).
 */
 PSTR_API int pstrhttp_use_rate_limit(
     pstrhttp_node_t *node, unsigned requests, unsigned windowMs

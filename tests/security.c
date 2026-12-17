@@ -5,12 +5,15 @@
     SPDX-License-Identifier: Apache-2.0
 */
 
-/*  Security middleware: secure_equal, bearer tokens, security headers. */
+/*  Security middleware: secure_equal, bearer tokens, security headers,
+    trusted proxies, rate limits. */
 
 #include "tests.h"
 
 #include "internal.h"
 
+#include <cpolyfill/threads.h>
+#include <cpolyfill/time.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -434,6 +437,192 @@ static int test_proxy_forwarded(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+/* ------------------------------------------------------------------------ */
+/* Rate limits                                                              */
+/* ------------------------------------------------------------------------ */
+
+static pstrhttp_node_t *slowGroup;
+
+static int init_limits(pstrhttp_node_t *root, void *user) {
+    pstrhttp_node_t *g;
+    (void)user;
+
+    g = pstrhttp_group(root, "/a");
+    pstrhttp_use_rate_limit(g, 3, 60000);
+    pstrhttp_route(g, PSTRHTTP_GET, "", h_text);
+
+    /* Nested: both limits apply. */
+    g = pstrhttp_group(g, "/login");
+    pstrhttp_use_rate_limit(g, 1, 60000);
+    pstrhttp_route(g, PSTRHTTP_GET, "", h_text);
+
+    g = pstrhttp_group(root, "/slow");
+    slowGroup = g;
+    pstrhttp_use_rate_limit(g, 1, 60000);
+    pstrhttp_route(g, PSTRHTTP_GET, "", h_text);
+
+    g = pstrhttp_group(root, "/fast");
+    pstrhttp_use_rate_limit(g, 2, 100);
+    pstrhttp_route(g, PSTRHTTP_GET, "", h_text);
+    return 0;
+}
+
+/* Sends a request from `addr`; returns the status, writes Retry-After. */
+static int from(
+    pstrhttp_t *srv, const char *url, const char *addr, char *retry
+) {
+    struct pstrhttp_request req = { .url = url, .remoteAddr = addr };
+    struct pstrhttp_response res;
+    const char *value;
+    size_t length = 0;
+    int status;
+
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_dispatch(srv, &req, &res), 0);
+    status = res.status;
+    /* Not `test_header`: its buffer is shared by the threads. */
+    value = pstrhttp_response_header(&res, "Retry-After", &length);
+    if (retry)
+        snprintf(
+            retry, 24, "%.*s", value ? (int)length : 1, value ? value : "-"
+        );
+    pstrhttp_response_free(&res);
+    return status;
+}
+
+static int test_rate_limit(int seed, int i) {
+    pstrhttp_t *srv = build(init_limits, 0);
+    char retry[24];
+    (void)seed, (void)i;
+
+    /* A burst of 3, then one every 20 s. */
+    for (int k = 0; k < 3; k++)
+        PF_ASSERT_ALWAYS_EQ(from(srv, "/a", "10.0.0.1", retry), 200);
+    PF_ASSERT_ALWAYS_EQ(from(srv, "/a", "10.0.0.1", retry), 429);
+    PF_ASSERT_ALWAYS_STR_EQ(retry, "20");
+    PF_ASSERT_ALWAYS_EQ(from(srv, "/a", "10.0.0.1", retry), 429);
+
+    /* Other addresses have their own allowance. */
+    PF_ASSERT_ALWAYS_EQ(from(srv, "/a", "10.0.0.2", retry), 200);
+    PF_ASSERT_ALWAYS_STR_EQ(retry, "-");
+
+    /* The stricter group limit, after the root one let it through. */
+    PF_ASSERT_ALWAYS_EQ(from(srv, "/a/login", "10.0.0.3", NULL), 200);
+    PF_ASSERT_ALWAYS_EQ(from(srv, "/a/login", "10.0.0.3", retry), 429);
+    PF_ASSERT_ALWAYS_STR_EQ(retry, "60");
+    PF_ASSERT_ALWAYS_EQ(from(srv, "/a", "10.0.0.3", NULL), 200);
+
+    test_free(srv);
+    return PF_TEST_PASS;
+}
+
+static int test_rate_limit_refill(int seed, int i) {
+    pstrhttp_t *srv = build(init_limits, 0);
+    char retry[24];
+    (void)seed, (void)i;
+
+    /* 2 per 100 ms: one more every 50 ms. */
+    PF_ASSERT_ALWAYS_EQ(from(srv, "/fast", "10.0.0.1", NULL), 200);
+    PF_ASSERT_ALWAYS_EQ(from(srv, "/fast", "10.0.0.1", NULL), 200);
+    PF_ASSERT_ALWAYS_EQ(from(srv, "/fast", "10.0.0.1", retry), 429);
+    PF_ASSERT_ALWAYS_STR_EQ(retry, "1");
+
+    pf_sleep_ns(120000000u);
+    PF_ASSERT_ALWAYS_EQ(from(srv, "/fast", "10.0.0.1", NULL), 200);
+
+    test_free(srv);
+    return PF_TEST_PASS;
+}
+
+/* Many addresses: shards stay bounded, and pruning drops the entries
+   closest to a full allowance, not the ones just limited. */
+static int test_rate_limit_bound(int seed, int i) {
+    pstrhttp_t *srv = build(init_limits, 0);
+    char addr[32];
+    size_t count;
+    (void)seed, (void)i;
+
+    for (unsigned k = 0; k < 100000; k++) {
+        snprintf(
+            addr, sizeof(addr), "10.%u.%u.%u", k >> 16, (k >> 8) & 255, k & 255
+        );
+        PF_ASSERT_ALWAYS_EQ(from(srv, "/slow", addr, NULL), 200);
+    }
+    count = pstrhttp__rate_limit_count(slowGroup);
+    PF_ASSERT_ALWAYS(count <= 16 * 4096);
+    PF_ASSERT_ALWAYS(count >= 16 * 4096 / 4);
+
+    /* The last address is among the most constrained: still limited. */
+    PF_ASSERT_ALWAYS_EQ(from(srv, "/slow", addr, NULL), 429);
+
+    test_free(srv);
+    return PF_TEST_PASS;
+}
+
+struct flood {
+    pstrhttp_t *srv;
+    unsigned id;
+    int limited;
+};
+
+static int flood_thread(void *arg) {
+    struct flood *f = arg;
+    char addr[32];
+
+    for (unsigned k = 0; k < 3000; k++) {
+        /* 300 addresses shared by the threads, each on both routes. */
+        unsigned m = k % 300;
+
+        snprintf(addr, sizeof(addr), "10.9.%u.%u", m >> 8, m & 255);
+        if (from(f->srv, (k / 300) & 1 ? "/slow" : "/a", addr, NULL) == 429)
+            f->limited++;
+    }
+    (void)f->id;
+    return 0;
+}
+
+static int test_rate_limit_threads(int seed, int i) {
+    pstrhttp_t *srv = build(init_limits, 0);
+    struct flood f[4];
+    pf_thrd_t t[4];
+    int limited = 0;
+    (void)seed, (void)i;
+
+    for (unsigned k = 0; k < 4; k++) {
+        f[k] = (struct flood) { srv, k, 0 };
+        PF_ASSERT_ALWAYS_EQ(
+            pf_thrd_create(&t[k], flood_thread, &f[k]), pf_thrd_success
+        );
+    }
+    for (unsigned k = 0; k < 4; k++) {
+        pf_thrd_join(t[k], NULL);
+        limited += f[k].limited;
+    }
+
+    /* 300 addresses: each gets 1 on /slow and 3 on /a, of 6000 each. */
+    PF_ASSERT_ALWAYS_EQ(limited, 12000 - 300 - 900);
+
+    test_free(srv);
+    return PF_TEST_PASS;
+}
+
+static int init_bad_limit(pstrhttp_node_t *root, void *user) {
+    (void)user;
+    pstrhttp_use_rate_limit(root, 0, 1000);
+    return 0;
+}
+
+static int test_rate_limit_invalid(int seed, int i) {
+    struct test_log log = { 0 };
+    int error = 0;
+    pstrhttp_t *srv = test_build(init_bad_limit, NULL, &log, &error);
+    (void)seed, (void)i;
+
+    PF_ASSERT_ALWAYS_NULL(srv);
+    PF_ASSERT_ALWAYS_EQ(error, EINVAL);
+    PF_ASSERT_ALWAYS(strstr(log.first, "pstrhttp_use_rate_limit") != NULL);
+    return PF_TEST_PASS;
+}
+
 /* clang-format off */
 const pf_test_t security_tests[] = {
     { test_secure_equal, "secure_equal" },
@@ -443,6 +632,11 @@ const pf_test_t security_tests[] = {
     { test_proxy_untrusted, "proxy_untrusted" },
     { test_proxy_x_forwarded, "proxy_x_forwarded" },
     { test_proxy_forwarded, "proxy_forwarded" },
+    { test_rate_limit, "rate_limit" },
+    { test_rate_limit_refill, "rate_limit_refill" },
+    { test_rate_limit_bound, "rate_limit_bound" },
+    { test_rate_limit_threads, "rate_limit_threads" },
+    { test_rate_limit_invalid, "rate_limit_invalid" },
     { 0 },
 };
 /* clang-format on */
