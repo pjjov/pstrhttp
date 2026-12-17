@@ -368,6 +368,8 @@ int pstrhttp__compile(pstrhttp_t *srv) {
             && node->kind != PSTRHTTP__NODE_STATIC
             && node->kind != PSTRHTTP__NODE_WS)
             continue;
+        if (node->kind == PSTRHTTP__NODE_WS)
+            srv->hasWs = true;
 
         node->compiled = zallocate(
             pstrhttp__arena(srv), sizeof(*node->compiled)

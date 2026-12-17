@@ -18,6 +18,7 @@ src = files(
     'stream.c',
     'tree.c',
     'worker.c',
+    'ws.c',
     'wsframe.c',
 )
 

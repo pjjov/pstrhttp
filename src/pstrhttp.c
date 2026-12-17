@@ -208,6 +208,8 @@ int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
 
     if (!srv->error) {
         error = pstrhttp__workers_start(srv);
+        if (!error && srv->hasWs)
+            error = pstrhttp__wsloop_start(srv);
         if (error)
             srv->error = error;
     }
@@ -226,6 +228,8 @@ int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
 void pstrhttp__destroy(pstrhttp_t *srv) {
     allocator_t *allocator = srv->allocator;
 
+    /* WebSocket connections first: one not yet open holds a context. */
+    pstrhttp__wsloop_stop(srv);
     /* Cancelled exchanges hold contexts until the user resumes them. */
     pstrhttp__orphans_wait(srv);
     pstrhttp__workers_stop(srv);
@@ -260,6 +264,18 @@ PSTR_API pstrhttp_t *pstrhttp_open(const struct pstrhttp_opt *options) {
     }
 
     srv->backend = backend;
+    if (srv->hasWs && !(backend->caps & PSTRHTTP__CAP_WS)) {
+        pstrhttp__log(
+            srv,
+            PSTRHTTP_LOG_ERROR,
+            "the %s backend doesn't support WebSockets",
+            backend->name
+        );
+        pstrhttp__destroy(srv);
+        errno = ENOTSUP;
+        return NULL;
+    }
+
     error = backend->create(srv);
     if (error) {
         pstrhttp__log(

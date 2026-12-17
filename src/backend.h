@@ -22,6 +22,8 @@
 
 #include "internal.h"
 
+#include <cpolyfill/socket.h>
+
 /** Features a backend supports. `pstrhttp_open` fails with ENOTSUP when
     the tree or options need one that is missing. */
 enum pstrhttp__caps {
@@ -90,7 +92,11 @@ struct pstrhttp__backend {
         from any thread. */
     void (*kick)(pstrhttp_ctx_t *ctx);
 
-    /** Completes a WebSocket upgrade of `ctx`. */
+    /** Sends the 101 response of `ctx` (`ctx->status`, `resHeaders`, no
+        body), like `send`, for a WebSocket upgrade. Once it is written
+        the backend hands the connection over with `pstrhttp__ws_attach`;
+        if it fails, it calls `pstrhttp__exchange_done`. Only called on
+        backends with `PSTRHTTP__CAP_WS`. */
     int (*upgrade)(pstrhttp_ctx_t *ctx);
 };
 
@@ -204,5 +210,21 @@ bool pstrhttp__exchange_cancel(pstrhttp_ctx_t *ctx);
 
 /** The response was written (or failed); `ctx` returns to the pool. */
 void pstrhttp__exchange_done(pstrhttp_ctx_t *ctx);
+
+/** After `upgrade` wrote the 101: hands the connection to the WebSocket
+    thread, which ends the exchange (`exchange_done`) after the `open`
+    callback. `sock` is used until `release(releaseData)` is called,
+    once, from that thread; the backend closes the socket then. `extra`
+    holds bytes read past the request, copied here. Any thread; never
+    fails (without memory it releases the socket and ends the
+    exchange). */
+void pstrhttp__ws_attach(
+    pstrhttp_ctx_t *ctx,
+    pf_socket_t sock,
+    const char *extra,
+    size_t extraLength,
+    void (*release)(void *),
+    void *releaseData
+);
 
 #endif /* PSTRHTTP_BACKEND_H */

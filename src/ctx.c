@@ -353,6 +353,7 @@ void pstrhttp__exchange_aborted(pstrhttp_ctx_t *ctx) {
 
 void pstrhttp__exchange_done(pstrhttp_ctx_t *ctx) {
     ctx->stage = PSTRHTTP__STAGE_DONE;
+    pstrhttp__ws_discard(ctx);
     if (ctx->stream)
         pstrhttp__stream_done(ctx->stream); /* Puts it with the last ref */
     else

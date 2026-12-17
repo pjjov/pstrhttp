@@ -31,6 +31,7 @@
 
 struct pstrhttp__backend;
 struct pstrhttp__cors;
+struct pstrhttp__wsloop;
 struct pstrhttp__mp;
 struct pstrhttp__rnode;
 
@@ -198,6 +199,10 @@ struct pstrhttp_t {
         until then. Lock-free, so `pstrhttp_stop` is async-signal-safe. */
     PF_ATOMIC(unsigned) stopTimeout;
 
+    /** WebSocket connections (ws.c), if the tree has WebSocket nodes. */
+    bool hasWs;
+    struct pstrhttp__wsloop *wsloop;
+
     /* Generated request IDs: a random base and a counter. */
     uint64_t idBase;
     PF_ATOMIC(uint64_t) idCounter;
@@ -297,6 +302,11 @@ struct pstrhttp_ctx_t {
         stream only waits for its end. */
     pstrhttp_stream_t *stream;
     bool streaming;
+
+    /** WebSocket connection prepared by the handshake, until the backend
+        attaches the socket (`pstrhttp__ws_attach`); freed with the
+        exchange if it never does. */
+    pstrhttp_ws_t *ws;
 
     /** Per-request values (`free` unused), NULL until first set. */
     vec(pstrhttp__value) values;
@@ -492,6 +502,29 @@ int pstrhttp__cors_preflight(pstrhttp_ctx_t *ctx);
 
 /** Addresses tracked by the rate limits of `node`, for tests. */
 size_t pstrhttp__rate_limit_count(const pstrhttp_node_t *node);
+
+/* WebSockets (ws.c) */
+
+/** HANDLER stage of WebSocket nodes: checks the handshake and prepares
+    `ctx->ws` with status 101. Returns `PSTRHTTP_END`, `PSTRHTTP_ERROR`
+    (400, 426, 501) or a negative errno code. */
+int pstrhttp__ws_prepare(pstrhttp_ctx_t *ctx);
+
+/** Adds the 101 headers. Returns 0 or ENOMEM. */
+int pstrhttp__ws_headers(pstrhttp_ctx_t *ctx);
+
+/** Frees `ctx->ws` when the upgrade doesn't happen. */
+void pstrhttp__ws_discard(pstrhttp_ctx_t *ctx);
+
+/** Starts and stops the thread of WebSocket connections. Stopping
+    closes the connections left (1001). */
+int pstrhttp__wsloop_start(pstrhttp_t *srv);
+void pstrhttp__wsloop_stop(pstrhttp_t *srv);
+
+/** Shutdown: sends 1001 to every connection and refuses new ones;
+    `abort` closes them all now. Any thread, not async-signal-safe. */
+void pstrhttp__ws_going_away(pstrhttp_t *srv);
+void pstrhttp__ws_abort(pstrhttp_t *srv);
 
 /* Response (response.c) */
 

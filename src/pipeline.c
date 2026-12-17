@@ -496,8 +496,11 @@ static bool handler_stage(pstrhttp_ctx_t *ctx) {
     } else if (node->kind == PSTRHTTP__NODE_STATIC) {
         /* Blocking file I/O: offloaded like any handler. */
         return call(ctx, pstrhttp__static_serve);
+    } else if (node->kind == PSTRHTTP__NODE_WS) {
+        /* No user code: the handshake runs wherever the pipeline is. */
+        apply(ctx, pstrhttp__ws_prepare(ctx));
+        return false;
     } else if (!node->handler) {
-        /* TODO(M7): WebSockets. */
         throwf(ctx, 501, NULL);
     } else {
         return call(ctx, node->handler);
@@ -560,6 +563,27 @@ static int run(pstrhttp_ctx_t *ctx) {
 
             if (ctx->onWorker)
                 return RUN_YIELD;
+
+            /* A WebSocket handshake, unless the 101 was replaced. */
+            if (ctx->ws && ctx->status == 101) {
+                rc = pstrhttp__ws_headers(ctx);
+                if (!rc) {
+                    ctx->stage = PSTRHTTP__STAGE_DONE;
+                    rc = backend->upgrade(ctx);
+                    if (rc)
+                        pstrhttp__log(
+                            srv,
+                            PSTRHTTP_LOG_ERROR,
+                            "%s backend: upgrading failed: %s",
+                            backend->name,
+                            strerror(rc)
+                        );
+                    return PSTRHTTP__RUN_OK;
+                }
+                pstrhttp__fail_errno(ctx, rc);
+                pstrhttp__render_error(ctx);
+            }
+            pstrhttp__ws_discard(ctx);
 
             /* A file body for a backend that can only send buffers. */
             if (ctx->resFd >= 0 && !(backend->caps & PSTRHTTP__CAP_FD)) {

@@ -30,6 +30,7 @@ tests = executable(
     'tree.c',
     'worker.c',
     'wsframe.c',
+    'ws.c',
     c_args: unit_args,
     dependencies: [pstrhttp_internal_dep],
 )
