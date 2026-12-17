@@ -246,22 +246,20 @@ static int init_hooks(pstrhttp_node_t *root, void *user) {
     return 0;
 }
 
-static bool hooks_are(
-    vec(pstrhttp__hook) v, pstrhttp__hook *expected, size_t n
-) {
+static bool hooks_are(vec(pstrhttp__hook) v, pstrhttp_fn **expected, size_t n) {
     if (veclen(v) != n)
         return false;
     for (size_t k = 0; k < n; k++)
-        if (vecget(v, k) != expected[k])
+        if (vecget(v, k).fn != expected[k])
             return false;
     return true;
 }
 
 static int test_hook_order(int seed, int i) {
-    pstrhttp__hook before[] = { hk1, hk2, hk3, hk4 };
-    pstrhttp__hook after[] = { hk4, hk2, hk3, hk1 };
-    pstrhttp__hook error[] = { hk4, hk1 };
-    pstrhttp__hook rootOnly[] = { hk1 };
+    pstrhttp_fn *before[] = { hk1, hk2, hk3, hk4 };
+    pstrhttp_fn *after[] = { hk4, hk2, hk3, hk1 };
+    pstrhttp_fn *error[] = { hk4, hk1 };
+    pstrhttp_fn *rootOnly[] = { hk1 };
     struct result r;
     pstrhttp_t *srv;
     int err = 0;

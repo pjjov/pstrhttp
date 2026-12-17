@@ -44,8 +44,14 @@ struct pstrhttp__rnode;
 #define PSTRHTTP__POOL_MAX 64
 #define PSTRHTTP__POOL_ARENA_MAX ((size_t)64 << 10)
 
-/* libiter needs a plain type name for function pointers. */
-typedef pstrhttp_fn *pstrhttp__hook;
+/** A hook and its data, which built-in middleware (security.c) reads
+    from `ctx->hookData` while it runs; NULL for `pstrhttp_use`. */
+typedef struct pstrhttp__hook {
+    pstrhttp_fn *fn;
+    void *data;
+} pstrhttp__hook;
+
+/* libiter needs a plain type name for pointers. */
 typedef const pstrhttp_key_t *pstrhttp__key;
 
 /** A value attached to a node with `pstrhttp_set`. */
@@ -296,6 +302,9 @@ struct pstrhttp_ctx_t {
     pstring_t errMessage;
     bool errorRan; /** ERROR hooks already ran once */
 
+    /** Data of the hook running now, see `pstrhttp__hook`. */
+    void *hookData;
+
     /* Pipeline cursor. */
     enum pstrhttp__stage stage;
     size_t index;      /** Next hook of the current stage */
@@ -366,6 +375,15 @@ void pstrhttp__tree_init(pstrhttp_t *srv);
 
 /** Frees the containers of every node and calls value destructors. */
 void pstrhttp__tree_free(pstrhttp_t *srv);
+
+/** `pstrhttp_use` with hook data, logging errors as `call`. */
+int pstrhttp__use(
+    pstrhttp_node_t *node,
+    enum pstrhttp_phase phase,
+    pstrhttp_fn *hook,
+    void *data,
+    const char *call
+);
 
 /** Writes the full path of `node` (its prefixes joined) to `out`, for
     messages. `out` is always NUL-terminated. */

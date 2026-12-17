@@ -368,6 +368,8 @@ static bool call(pstrhttp_ctx_t *ctx, pstrhttp_fn *fn) {
 static int next_hook(
     pstrhttp_ctx_t *ctx, vec(pstrhttp__hook) hooks, vec(size_t) depths
 ) {
+    pstrhttp__hook hook;
+
     while (ctx->index < veclen(hooks)
            && vecget(depths, ctx->index) > ctx->depthLimit)
         ctx->index++;
@@ -375,7 +377,9 @@ static int next_hook(
     if (ctx->index >= veclen(hooks))
         return -1;
 
-    return call(ctx, vecget(hooks, ctx->index)) ? 1 : 0;
+    hook = vecget(hooks, ctx->index);
+    ctx->hookData = hook.data;
+    return call(ctx, hook.fn) ? 1 : 0;
 }
 
 /* Passes multipart parts to the route's callback. */

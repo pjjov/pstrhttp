@@ -366,22 +366,32 @@ PSTR_API pstrhttp_node_t *pstrhttp_ws(
 /* Hooks and bodies                                                         */
 /* ------------------------------------------------------------------------ */
 
-PSTR_API int pstrhttp_use(
-    pstrhttp_node_t *node, enum pstrhttp_phase phase, pstrhttp_fn *hook
+int pstrhttp__use(
+    pstrhttp_node_t *node,
+    enum pstrhttp_phase phase,
+    pstrhttp_fn *hook,
+    void *data,
+    const char *call
 ) {
-    pstrhttp_t *srv = usable(node, "pstrhttp_use");
-    pstrhttp__hook h = hook;
+    pstrhttp_t *srv = usable(node, call);
+    pstrhttp__hook h = { hook, data };
 
     if (!srv)
         return sticky(node);
 
     if ((unsigned)phase > PSTRHTTP_PHASE_ERROR || !hook)
-        return fail_at(node, EINVAL, "pstrhttp_use", "invalid phase or hook");
+        return fail_at(node, EINVAL, call, "invalid phase or hook");
 
     if (lazy_vecs(node) || vecpush(node->hooks[phase], &h, 1))
-        return fail_at(node, ENOMEM, "pstrhttp_use", "out of memory");
+        return fail_at(node, ENOMEM, call, "out of memory");
 
     return 0;
+}
+
+PSTR_API int pstrhttp_use(
+    pstrhttp_node_t *node, enum pstrhttp_phase phase, pstrhttp_fn *hook
+) {
+    return pstrhttp__use(node, phase, hook, NULL, "pstrhttp_use");
 }
 
 PSTR_API int pstrhttp_body_limit(pstrhttp_node_t *node, size_t limit) {
