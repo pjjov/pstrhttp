@@ -6,7 +6,7 @@
 */
 
 /*  Security middleware: secure_equal, bearer tokens, security headers,
-    trusted proxies, rate limits. */
+    trusted proxies, rate limits, CORS. */
 
 #include "tests.h"
 
@@ -623,6 +623,320 @@ static int test_rate_limit_invalid(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+/* ------------------------------------------------------------------------ */
+/* CORS                                                                     */
+/* ------------------------------------------------------------------------ */
+
+static int guard(pstrhttp_ctx_t *ctx) {
+    return pstrhttp_bearer(ctx) ? PSTRHTTP_NEXT
+                                : pstrhttp_throw(ctx, 401, "No token");
+}
+
+static int init_cors(pstrhttp_node_t *root, void *user) {
+    static const char *const apiOrigins[] = { "https://a.example",
+                                              "https://b.example",
+                                              NULL };
+    static const char *const anyOrigin[] = { "*", NULL };
+    struct pstrhttp_cors api = {
+        .origins = apiOrigins,
+        .headers = "Content-Type, Authorization",
+        .exposeHeaders = "X-Total",
+        .maxAge = 600,
+        .credentials = 1,
+    };
+    struct pstrhttp_cors open = {
+        .origins = anyOrigin,
+        .methods = PSTRHTTP_GET | PSTRHTTP_POST,
+    };
+    pstrhttp_node_t *g;
+    (void)user;
+
+    pstrhttp_route(root, PSTRHTTP_GET, "/public", h_text);
+
+    /* The guard comes after CORS: preflights must not need a token. */
+    g = pstrhttp_group(root, "/api");
+    pstrhttp_use_cors(g, &api);
+    pstrhttp_use(g, PSTRHTTP_PHASE_BEFORE, guard);
+    pstrhttp_route(g, PSTRHTTP_GET | PSTRHTTP_POST, "/items", h_text);
+    pstrhttp_route(g, PSTRHTTP_PUT, "/items/:id", h_text);
+    pstrhttp_route(g, PSTRHTTP_GET | PSTRHTTP_OPTIONS, "/opt", h_text);
+
+    g = pstrhttp_group(root, "/open");
+    pstrhttp_use_cors(g, &open);
+    pstrhttp_route(g, PSTRHTTP_GET, "/x", h_text);
+    return 0;
+}
+
+#define ORIGIN_A { "Origin", "https://a.example" }
+#define ACRM(m) { "Access-Control-Request-Method", m }
+
+static int test_cors_preflight(int seed, int i) {
+    pstrhttp_t *srv = build(init_cors, 0);
+    struct pstrhttp_response res;
+    (void)seed, (void)i;
+
+    {
+        struct pstrhttp_header h[] = {
+            ORIGIN_A,
+            ACRM("POST"),
+            { "Access-Control-Request-Headers", "content-type" },
+        };
+        send(srv, "OPTIONS", "/api/items", h, 3, &res);
+        PF_ASSERT_ALWAYS_EQ(res.status, 204);
+        PF_ASSERT_ALWAYS_EQ(pstrlen(&res.body), 0);
+        PF_ASSERT_ALWAYS(
+            header_is(&res, "Access-Control-Allow-Origin", "https://a.example")
+        );
+        PF_ASSERT_ALWAYS(
+            header_is(&res, "Access-Control-Allow-Credentials", "true")
+        );
+        PF_ASSERT_ALWAYS(
+            header_is(&res, "Access-Control-Allow-Methods", "GET, HEAD, POST")
+        );
+        PF_ASSERT_ALWAYS(header_is(
+            &res, "Access-Control-Allow-Headers", "Content-Type, Authorization"
+        ));
+        PF_ASSERT_ALWAYS(header_is(&res, "Access-Control-Max-Age", "600"));
+        PF_ASSERT_ALWAYS(header_is(
+            &res,
+            "Vary",
+            "Origin, Access-Control-Request-Method, "
+            "Access-Control-Request-Headers"
+        ));
+        PF_ASSERT_ALWAYS(header_is(&res, "Allow", NULL));
+        pstrhttp_response_free(&res);
+    }
+
+    /* Other routes of the path; an origin that isn't allowed. */
+    {
+        struct pstrhttp_header h[] = { ORIGIN_A, ACRM("PUT") };
+        send(srv, "OPTIONS", "/api/items/7", h, 2, &res);
+        PF_ASSERT_ALWAYS_EQ(res.status, 204);
+        PF_ASSERT_ALWAYS(
+            header_is(&res, "Access-Control-Allow-Methods", "PUT")
+        );
+        pstrhttp_response_free(&res);
+
+        h[0].value = "https://evil.example";
+        send(srv, "OPTIONS", "/api/items/7", h, 2, &res);
+        PF_ASSERT_ALWAYS_EQ(res.status, 204);
+        PF_ASSERT_ALWAYS(header_is(&res, "Access-Control-Allow-Origin", NULL));
+        PF_ASSERT_ALWAYS(header_is(&res, "Access-Control-Allow-Methods", NULL));
+        pstrhttp_response_free(&res);
+    }
+
+    /* A method the path doesn't take still gets the list. */
+    {
+        struct pstrhttp_header h[] = { ORIGIN_A, ACRM("DELETE") };
+        send(srv, "OPTIONS", "/api/items", h, 2, &res);
+        PF_ASSERT_ALWAYS_EQ(res.status, 204);
+        PF_ASSERT_ALWAYS(
+            header_is(&res, "Access-Control-Allow-Methods", "GET, HEAD, POST")
+        );
+        pstrhttp_response_free(&res);
+    }
+
+    /* Any origin, configured methods, no credentials. */
+    {
+        struct pstrhttp_header h[] = { { "Origin", "https://z.example" },
+                                       ACRM("GET") };
+        send(srv, "OPTIONS", "/open/x", h, 2, &res);
+        PF_ASSERT_ALWAYS_EQ(res.status, 204);
+        PF_ASSERT_ALWAYS(header_is(&res, "Access-Control-Allow-Origin", "*"));
+        PF_ASSERT_ALWAYS(
+            header_is(&res, "Access-Control-Allow-Methods", "GET, POST")
+        );
+        PF_ASSERT_ALWAYS(
+            header_is(&res, "Access-Control-Allow-Credentials", NULL)
+        );
+        PF_ASSERT_ALWAYS(header_is(&res, "Access-Control-Max-Age", NULL));
+        pstrhttp_response_free(&res);
+    }
+
+    /* A route that takes OPTIONS: the hook answers, the guard is
+       skipped. */
+    {
+        struct pstrhttp_header h[] = { ORIGIN_A, ACRM("GET") };
+        send(srv, "OPTIONS", "/api/opt", h, 2, &res);
+        PF_ASSERT_ALWAYS_EQ(res.status, 204);
+        PF_ASSERT_ALWAYS(header_is(
+            &res, "Access-Control-Allow-Methods", "GET, HEAD, OPTIONS"
+        ));
+        pstrhttp_response_free(&res);
+    }
+
+    /* Without CORS, or without a route, or not a preflight. */
+    {
+        struct pstrhttp_header h[] = { ORIGIN_A, ACRM("GET") };
+        send(srv, "OPTIONS", "/public", h, 2, &res);
+        PF_ASSERT_ALWAYS_EQ(res.status, 405);
+        PF_ASSERT_ALWAYS(header_is(&res, "Allow", "GET, HEAD"));
+        PF_ASSERT_ALWAYS(header_is(&res, "Access-Control-Allow-Origin", NULL));
+        pstrhttp_response_free(&res);
+
+        send(srv, "OPTIONS", "/api/nothing", h, 2, &res);
+        PF_ASSERT_ALWAYS_EQ(res.status, 404);
+        pstrhttp_response_free(&res);
+
+        send(srv, "OPTIONS", "/api/items", h, 1, &res);
+        PF_ASSERT_ALWAYS_EQ(res.status, 405);
+        pstrhttp_response_free(&res);
+    }
+
+    test_free(srv);
+    return PF_TEST_PASS;
+}
+
+static int test_cors_actual(int seed, int i) {
+    pstrhttp_t *srv = build(init_cors, 0);
+    struct pstrhttp_response res;
+    (void)seed, (void)i;
+
+    {
+        struct pstrhttp_header h[] = { ORIGIN_A,
+                                       { "Authorization", "Bearer t" } };
+        send(srv, "GET", "/api/items", h, 2, &res);
+        PF_ASSERT_ALWAYS_EQ(res.status, 200);
+        PF_ASSERT_ALWAYS(
+            header_is(&res, "Access-Control-Allow-Origin", "https://a.example")
+        );
+        PF_ASSERT_ALWAYS(
+            header_is(&res, "Access-Control-Allow-Credentials", "true")
+        );
+        PF_ASSERT_ALWAYS(
+            header_is(&res, "Access-Control-Expose-Headers", "X-Total")
+        );
+        PF_ASSERT_ALWAYS(header_is(&res, "Vary", "Origin"));
+        PF_ASSERT_ALWAYS(header_is(&res, "Access-Control-Allow-Methods", NULL));
+        pstrhttp_response_free(&res);
+
+        /* Errors keep the headers, so the page can read them. */
+        send(srv, "GET", "/api/items", h, 1, &res);
+        PF_ASSERT_ALWAYS_EQ(res.status, 401);
+        PF_ASSERT_ALWAYS(
+            header_is(&res, "Access-Control-Allow-Origin", "https://a.example")
+        );
+        pstrhttp_response_free(&res);
+
+        /* Origins compare whole. */
+        h[0].value = "https://a.example.evil";
+        send(srv, "GET", "/api/items", h, 2, &res);
+        PF_ASSERT_ALWAYS_EQ(res.status, 200);
+        PF_ASSERT_ALWAYS(header_is(&res, "Access-Control-Allow-Origin", NULL));
+        PF_ASSERT_ALWAYS(header_is(&res, "Vary", "Origin"));
+        pstrhttp_response_free(&res);
+
+        send(srv, "GET", "/api/items", h + 1, 1, &res);
+        PF_ASSERT_ALWAYS_EQ(res.status, 200);
+        PF_ASSERT_ALWAYS(header_is(&res, "Access-Control-Allow-Origin", NULL));
+        PF_ASSERT_ALWAYS(header_is(&res, "Vary", NULL));
+        pstrhttp_response_free(&res);
+    }
+
+    {
+        struct pstrhttp_header h[] = { { "Origin", "null" } };
+        send(srv, "GET", "/open/x", h, 1, &res);
+        PF_ASSERT_ALWAYS(header_is(&res, "Access-Control-Allow-Origin", "*"));
+        PF_ASSERT_ALWAYS(header_is(&res, "Vary", NULL));
+        pstrhttp_response_free(&res);
+    }
+
+    test_free(srv);
+    return PF_TEST_PASS;
+}
+
+/* CORS on the root: also unmatched requests. */
+static int init_cors_root(pstrhttp_node_t *root, void *user) {
+    static const char *const origins[] = { "https://a.example", NULL };
+    struct pstrhttp_cors c = { .origins = origins };
+    (void)user;
+
+    pstrhttp_use_cors(root, &c);
+    pstrhttp_use_cors(root, &c); /* Twice: headers only once */
+    pstrhttp_route(root, PSTRHTTP_DELETE, "/r", h_text);
+    return 0;
+}
+
+static int test_cors_root(int seed, int i) {
+    pstrhttp_t *srv = build(init_cors_root, 0);
+    struct pstrhttp_header h[] = { ORIGIN_A, ACRM("DELETE") };
+    struct pstrhttp_response res;
+    (void)seed, (void)i;
+
+    send(srv, "OPTIONS", "/r", h, 2, &res);
+    PF_ASSERT_ALWAYS_EQ(res.status, 204);
+    PF_ASSERT_ALWAYS(header_is(&res, "Access-Control-Allow-Methods", "DELETE"));
+    PF_ASSERT_ALWAYS(header_is(&res, "Access-Control-Allow-Headers", NULL));
+    pstrhttp_response_free(&res);
+
+    send(srv, "GET", "/missing", h, 1, &res);
+    PF_ASSERT_ALWAYS_EQ(res.status, 404);
+    PF_ASSERT_ALWAYS(
+        header_is(&res, "Access-Control-Allow-Origin", "https://a.example")
+    );
+    pstrhttp_response_free(&res);
+
+    send(srv, "DELETE", "/r", h, 1, &res);
+    PF_ASSERT_ALWAYS_EQ(res.status, 200);
+    PF_ASSERT_ALWAYS_NULL(
+        strstr(pstrbuf(&res.headers), "Vary: Origin\r\nVary")
+    );
+    {
+        const char *first = strstr(pstrbuf(&res.headers), "Access-Control-");
+        PF_ASSERT_ALWAYS(first != NULL);
+        PF_ASSERT_ALWAYS_NULL(strstr(first + 1, "Access-Control-"));
+    }
+    pstrhttp_response_free(&res);
+
+    test_free(srv);
+    return PF_TEST_PASS;
+}
+
+static const char *const *badOrigins;
+static struct pstrhttp_cors badCors;
+
+static int init_bad_cors(pstrhttp_node_t *root, void *user) {
+    (void)user;
+    badCors.origins = badOrigins;
+    pstrhttp_use_cors(root, &badCors);
+    return 0;
+}
+
+static int test_cors_invalid(int seed, int i) {
+    static const char *const any[] = { "*", NULL };
+    static const char *const none[] = { NULL };
+    static const char *const empty[] = { "", NULL };
+    static const char *const crlf[] = { "https://a\r\nX: y", NULL };
+    static const char *const ok[] = { "https://a.example", NULL };
+    struct {
+        const char *const *origins;
+        struct pstrhttp_cors cors;
+    } cases[] = {
+        { any, { .credentials = 1 } },
+        { NULL, { 0 } },
+        { none, { 0 } },
+        { empty, { 0 } },
+        { crlf, { 0 } },
+        { ok, { .headers = "a\nb" } },
+        { ok, { .exposeHeaders = "" } },
+    };
+    (void)seed, (void)i;
+
+    for (size_t k = 0; k < sizeof(cases) / sizeof(*cases); k++) {
+        struct test_log log = { 0 };
+        int error = 0;
+        pstrhttp_t *srv;
+
+        badOrigins = cases[k].origins;
+        badCors = cases[k].cors;
+        srv = test_build(init_bad_cors, NULL, &log, &error);
+        PF_ASSERT_ALWAYS_NULL(srv);
+        PF_ASSERT_ALWAYS_EQ(error, EINVAL);
+        PF_ASSERT_ALWAYS(strstr(log.first, "pstrhttp_use_cors") != NULL);
+    }
+    return PF_TEST_PASS;
+}
+
 /* clang-format off */
 const pf_test_t security_tests[] = {
     { test_secure_equal, "secure_equal" },
@@ -637,6 +951,10 @@ const pf_test_t security_tests[] = {
     { test_rate_limit_bound, "rate_limit_bound" },
     { test_rate_limit_threads, "rate_limit_threads" },
     { test_rate_limit_invalid, "rate_limit_invalid" },
+    { test_cors_preflight, "cors_preflight" },
+    { test_cors_actual, "cors_actual" },
+    { test_cors_root, "cors_root" },
+    { test_cors_invalid, "cors_invalid" },
     { 0 },
 };
 /* clang-format on */

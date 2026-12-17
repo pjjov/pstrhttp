@@ -847,16 +847,35 @@ PSTR_API void *pstrhttp_ws_get(pstrhttp_ws_t *ws, const pstrhttp_key_t *key);
 /* ------------------------------------------------------------------------ */
 
 struct pstrhttp_cors {
-    const char *const *origins; /** NULL-terminated list, "*" for any */
-    unsigned methods;          /** Allowed methods, 0 for those of the routes */
-    const char *headers;       /** Allowed request headers, or NULL */
+    /** NULL-terminated list of origins (`https://app.example`), compared
+        whole and ignoring case; "*" for any. */
+    const char *const *origins;
+    unsigned methods;    /** Allowed methods, 0 for those of the routes */
+    /** Allowed request headers (`"Content-Type, Authorization"`), or NULL
+        for only the CORS-safelisted ones. */
+    const char *headers;
     const char *exposeHeaders; /** Exposed response headers, or NULL */
-    unsigned maxAge;           /** Seconds to cache preflight results */
+    unsigned maxAge;           /** Seconds to cache preflight results, or 0 */
     int credentials;           /** Allow credentials, not with "*" */
 };
 
-/** Handles CORS, including preflight requests, under `node`.
-    The options are copied.
+/** Handles CORS under `node`, in a BEFORE hook. The options are copied.
+    The nearest node's settings apply, once per request.
+
+    Requests with an allowed `Origin` get `Access-Control-Allow-Origin`
+    (and `Access-Control-Allow-Credentials`, `-Expose-Headers`), also
+    when they fail; others get no CORS headers and are processed anyway,
+    the browser enforces the result. `Vary: Origin` is added unless the
+    origin is "*".
+
+    Preflights (OPTIONS with `Origin` and `Access-Control-Request-Method`)
+    get 204, with the allowed methods, headers and max age if the origin
+    is allowed. A path without an OPTIONS route has its preflights
+    answered by the root pipeline with the settings of the route they ask
+    about: only root hooks run, so guards on groups don't see them. On a
+    route that takes OPTIONS the hook answers instead, ending the BEFORE
+    hooks: add CORS before guards there.
+    Errors: EINVAL (no origins, "*" with credentials, invalid values).
 */
 PSTR_API int pstrhttp_use_cors(
     pstrhttp_node_t *node, const struct pstrhttp_cors *options

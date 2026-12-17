@@ -265,6 +265,8 @@ static int begin(pstrhttp_ctx_t *ctx, const struct pstrhttp__request *req) {
 
     if (route(ctx))
         return ENOMEM;
+    if (!ctx->route->node && ctx->method == PSTRHTTP_OPTIONS)
+        pstrhttp__cors_find(ctx);
 
     detect_body(ctx);
     return 0;

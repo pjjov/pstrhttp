@@ -482,6 +482,9 @@ static bool handler_stage(pstrhttp_ctx_t *ctx) {
 
     if (ctx->invalid) {
         throwf(ctx, 400, "%s", ctx->invalid);
+    } else if (!node && ctx->preflight) {
+        apply(ctx, pstrhttp__cors_preflight(ctx));
+        return false;
     } else if (!node && ctx->allowed) {
         char allow[128];
 
