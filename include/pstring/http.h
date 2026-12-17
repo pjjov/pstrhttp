@@ -850,7 +850,7 @@ struct pstrhttp_cors {
     /** NULL-terminated list of origins (`https://app.example`), compared
         whole and ignoring case; "*" for any. */
     const char *const *origins;
-    unsigned methods;    /** Allowed methods, 0 for those of the routes */
+    unsigned methods; /** Allowed methods, 0 for those of the routes */
     /** Allowed request headers (`"Content-Type, Authorization"`), or NULL
         for only the CORS-safelisted ones. */
     const char *headers;
