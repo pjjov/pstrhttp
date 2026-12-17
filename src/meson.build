@@ -18,6 +18,7 @@ src = files(
     'stream.c',
     'tree.c',
     'worker.c',
+    'wsframe.c',
 )
 
 if microhttpd_dep.found()
