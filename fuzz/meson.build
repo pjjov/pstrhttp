@@ -42,3 +42,13 @@ executable(
     include_directories: [inc, include_directories('../src')],
     dependencies: core_deps,
 )
+
+executable(
+    'fuzz-fcgi',
+    'fcgi.c',
+    '../src/fcgi.c',
+    c_args: fuzz_args,
+    link_args: fuzz_args,
+    include_directories: [inc, include_directories('../src')],
+    dependencies: core_deps,
+)

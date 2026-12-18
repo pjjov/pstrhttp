@@ -107,34 +107,6 @@ extern const struct pstrhttp__backend pstrhttp__backend_microhttpd;
 extern const struct pstrhttp__backend pstrhttp__backend_fastcgi;
 extern const struct pstrhttp__backend pstrhttp__backend_http1;
 
-/* Placeholders for backends that aren't implemented yet: `create` fails
-   with ENOSYS and the rest do nothing. Remove once every backend is real. */
-int pstrhttp__stub_create(pstrhttp_t *srv);
-void pstrhttp__stub_server(pstrhttp_t *srv);
-int pstrhttp__stub_run(pstrhttp_t *srv);
-int pstrhttp__stub_port(const pstrhttp_t *srv);
-int pstrhttp__stub_ctx(pstrhttp_ctx_t *ctx);
-void pstrhttp__stub_ctx_void(pstrhttp_ctx_t *ctx);
-
-#define PSTRHTTP__BACKEND_STUB(m_name, m_id) \
-    {                                        \
-        .name = m_name,                      \
-        .id = m_id,                          \
-        .caps = 0,                           \
-        .create = pstrhttp__stub_create,     \
-        .destroy = pstrhttp__stub_server,    \
-        .run = pstrhttp__stub_run,           \
-        .start = pstrhttp__stub_run,         \
-        .stop = pstrhttp__stub_server,       \
-        .join = pstrhttp__stub_server,       \
-        .port = pstrhttp__stub_port,         \
-        .send = pstrhttp__stub_ctx,          \
-        .park = pstrhttp__stub_ctx,          \
-        .unpark = pstrhttp__stub_ctx_void,   \
-        .kick = pstrhttp__stub_ctx_void,     \
-        .upgrade = pstrhttp__stub_ctx,       \
-    }
-
 /** Returns the backend for `id`, resolving AUTO, or NULL if not built. */
 const struct pstrhttp__backend *pstrhttp__backend_find(
     enum pstrhttp_backend id
@@ -143,7 +115,8 @@ const struct pstrhttp__backend *pstrhttp__backend_find(
 /* Socket helpers for backends (backend/net.c). */
 
 /** Binds the listening socket from the server options, or takes the
-    user's (`*owned` is false: don't close it), and finds its port. On
+    user's (`*owned` is false: don't close it), and finds its port, 0 for
+    a UNIX socket. On
     failure `*sock` is only set if `*owned`. Returns 0 or an errno code. */
 int pstrhttp__listen(
     pstrhttp_t *srv, pf_socket_t *sock, bool *owned, int *port

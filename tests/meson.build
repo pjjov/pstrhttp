@@ -12,6 +12,14 @@ endif
 if http1_enabled
     unit_sources += ['h1.c', 'http1.c']
 endif
+if fastcgi_enabled
+    unit_sources += ['fastcgi.c', 'fcgi.c']
+    # The gateway in front of it parses HTTP with the library's parser.
+    if http1_enabled
+        unit_sources += 'gateway.c'
+        unit_args += '-DGATEWAY'
+    endif
+endif
 
 tests = executable(
     'pstrhttp-tests',

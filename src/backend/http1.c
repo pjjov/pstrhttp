@@ -278,5 +278,5 @@ const struct pstrhttp__backend pstrhttp__backend_http1 = {
         | PSTRHTTP__CAP_STREAM | PSTRHTTP__CAP_WS,
     .create = http1_create,
     .upgrade = http1_upgrade,
-    PSTRHTTP__LOOP_BACKEND,
+    PSTRHTTP__LOOP_BACKEND(pstrhttp__loops_destroy),
 };

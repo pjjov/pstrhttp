@@ -10,6 +10,9 @@
     (see the list at the end), and is skipped if that isn't built. */
 
 #include "client.h"
+#ifdef GATEWAY
+    #include "gateway.h"
+#endif
 #include "tests.h"
 
 #include <cpolyfill/atomic.h>
@@ -212,7 +215,8 @@ static int init_app(pstrhttp_node_t *root, void *user) {
     pstrhttp_node_t *small, *held;
     (void)user;
 
-    pstrhttp_ws(root, "/ws", &ws_vt);
+    if (backend != PSTRHTTP_BACKEND_FASTCGI)
+        pstrhttp_ws(root, "/ws", &ws_vt);
     pstrhttp_route(root, PSTRHTTP_GET, "/hello", hello);
     pstrhttp_route(root, PSTRHTTP_POST, "/echo", echo);
     pstrhttp_route(root, PSTRHTTP_GET, "/info", info);
@@ -236,6 +240,17 @@ static int init_app(pstrhttp_node_t *root, void *user) {
     return 0;
 }
 
+/* The port to send HTTP to. */
+static int http_port(const pstrhttp_t *srv) {
+    int port = pstrhttp_port(srv);
+
+#ifdef GATEWAY
+    if (backend == PSTRHTTP_BACKEND_FASTCGI)
+        return gateway_port(port);
+#endif
+    return port;
+}
+
 static void base_options(struct pstrhttp_opt *opt) {
     memset(opt, 0, sizeof(*opt));
     opt->backend = backend;
@@ -256,7 +271,7 @@ static pstrhttp_t *start_app(int *port) {
         pstrhttp_close(srv);
         return NULL;
     }
-    *port = pstrhttp_port(srv);
+    *port = http_port(srv);
     return srv;
 }
 
@@ -766,7 +781,7 @@ static int test_run_stop(int seed, int i) {
 
     rn.srv = pstrhttp_open(&opt);
     PF_ASSERT_ALWAYS_NOT_NULL(rn.srv);
-    port = pstrhttp_port(rn.srv);
+    port = http_port(rn.srv);
     rn.result = -1;
     PF_ASSERT_ALWAYS_EQ(
         pf_thrd_create(&thread, run_thread, &rn), pf_thrd_success
@@ -801,7 +816,7 @@ static int test_stop_timeout(int seed, int i) {
     PF_ASSERT_ALWAYS_EQ(
         pf_thrd_create(&thread, run_thread, &rn), pf_thrd_success
     );
-    ctx = park_slow(&c, pstrhttp_port(rn.srv));
+    ctx = park_slow(&c, http_port(rn.srv));
     PF_ASSERT_ALWAYS_NOT_NULL(ctx);
 
     /* A long timeout keeps the exchange; a second stop shortens it. */
@@ -1026,7 +1041,7 @@ static pstrhttp_t *start_workers(int *port) {
         pstrhttp_close(srv);
         return NULL;
     }
-    *port = pstrhttp_port(srv);
+    *port = http_port(srv);
     return srv;
 }
 
@@ -1127,6 +1142,7 @@ static int test_user_socket(int seed, int i) {
     PF_ASSERT_ALWAYS_NOT_NULL(srv);
     port = pstrhttp_port(srv);
     PF_ASSERT_ALWAYS_EQ(port, pf_sockaddr_port(&addr));
+    port = http_port(srv);
     PF_ASSERT_ALWAYS_EQ(pstrhttp_start(srv), 0);
 
     PF_ASSERT_ALWAYS_EQ(
@@ -1427,7 +1443,7 @@ static int test_ws_stop(int seed, int i) {
     return PF_TEST_PASS;
 }
 
-/* Every test, once per backend. */
+/* Every test, once per backend; WebSockets only where they exist. */
 #define TESTS(X)           \
     X(get)                 \
     X(errors)              \
@@ -1446,8 +1462,9 @@ static int test_ws_stop(int seed, int i) {
     X(stream_stop)         \
     X(workers)             \
     X(user_socket)         \
-    X(options)             \
-    X(ws)                  \
+    X(options)
+#define WS_TESTS(X) \
+    X(ws)           \
     X(ws_stop)
 
 #define RUN_MICROHTTPD(name)                        \
@@ -1461,15 +1478,36 @@ static int test_ws_stop(int seed, int i) {
         return test_##name(seed, i);           \
     }
 TESTS(RUN_MICROHTTPD)
+WS_TESTS(RUN_MICROHTTPD)
 TESTS(RUN_HTTP1)
+WS_TESTS(RUN_HTTP1)
 
 #define LIST_MICROHTTPD(name) { microhttpd_##name, #name },
 #define LIST_HTTP1(name) { http1_##name, #name },
 
 const pf_test_t microhttpd_tests[] = {
-    TESTS(LIST_MICROHTTPD) { 0 },
+    TESTS(LIST_MICROHTTPD) WS_TESTS(LIST_MICROHTTPD) { 0 },
 };
 
 const pf_test_t http1_tests[] = {
-    TESTS(LIST_HTTP1) { 0 },
+    TESTS(LIST_HTTP1) WS_TESTS(LIST_HTTP1) { 0 },
 };
+
+#ifdef GATEWAY
+    /* Through the gateway of gateway.c. */
+    #define RUN_FASTCGI(name)                        \
+        static int fastcgi_##name(int seed, int i) { \
+            int rc;                                  \
+            backend = PSTRHTTP_BACKEND_FASTCGI;      \
+            rc = test_##name(seed, i);               \
+            gateway_stop();                          \
+            return rc;                               \
+        }
+TESTS(RUN_FASTCGI)
+
+    #define LIST_FASTCGI(name) { fastcgi_##name, #name },
+
+const pf_test_t fastcgi_tests[] = {
+    TESTS(LIST_FASTCGI) { 0 },
+};
+#endif

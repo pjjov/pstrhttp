@@ -4,7 +4,6 @@
 src = files(
     'backend/dispatch.c',
     'backend/net.c',
-    'backend/stub.c',
     'ctx.c',
     'file.c',
     'multipart.c',
@@ -27,12 +26,16 @@ if microhttpd_dep.found()
     src += files('backend/microhttpd.c')
 endif
 
-if fastcgi_dep.found()
-    src += files('backend/fastcgi.c')
+if fastcgi_enabled
+    src += files('backend/fastcgi.c', 'fcgi.c')
 endif
 
 if http1_enabled
-    src += files('backend/http1.c', 'backend/loop.c', 'h1.c')
+    src += files('backend/http1.c', 'h1.c')
+endif
+
+if fastcgi_enabled or http1_enabled
+    src += files('backend/loop.c')
 endif
 
 lib_deps = core_deps + backend_deps

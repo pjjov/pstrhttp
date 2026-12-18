@@ -52,12 +52,11 @@ int pstrhttp__listen(
     }
 
     rc = pf_getsockname(*sock, &addr);
-    if (!rc)
-        rc = pf_sockaddr_port(&addr);
-    if (rc < 0)
+    if (rc)
         return pf_error_to_errno(rc);
 
-    *port = rc;
+    rc = pf_sockaddr_port(&addr);
+    *port = rc > 0 ? rc : 0; /* A UNIX socket has none */
     return 0;
 }
 

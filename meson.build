@@ -41,18 +41,8 @@ microhttpd_dep = dependency(
     required: get_option('microhttpd'),
 )
 
-fastcgi_dep = dependency('fcgi', required: false)
-if not fastcgi_dep.found()
-    fastcgi_dep = cc.find_library(
-        'fcgi',
-        has_headers: ['fcgiapp.h'],
-        required: get_option('fastcgi'),
-    )
-endif
-
 backends = {
     'microhttpd': microhttpd_dep,
-    'fastcgi': fastcgi_dep,
 }
 
 backend_deps = []
@@ -71,7 +61,13 @@ if http1_enabled
     backend_args += '-DPSTRHTTP_HAS_HTTP1'
 endif
 
-if backend_deps.length() == 0 and not http1_enabled
+fastcgi_enabled = get_option('fastcgi').allowed()
+if fastcgi_enabled
+    backend_args += '-DPSTRHTTP_HAS_FASTCGI'
+    backend_headers += 'include/pstring/http/fastcgi.h'
+endif
+
+if backend_deps.length() == 0 and not http1_enabled and not fastcgi_enabled
     error('No HTTP backend selected, enable at least one backend option.')
 endif
 
@@ -121,7 +117,7 @@ endif
 summary(
     {
         'libmicrohttpd': microhttpd_dep.found(),
-        'FastCGI': fastcgi_dep.found(),
+        'FastCGI': fastcgi_enabled,
         'HTTP/1.1': http1_enabled,
     },
     section: 'Backends',

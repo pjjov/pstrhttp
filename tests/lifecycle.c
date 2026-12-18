@@ -30,6 +30,14 @@ static int init_negative(pstrhttp_node_t *root, void *user) {
     return -1;
 }
 
+/* AUTO, unless only FastCGI is built, which it never picks. */
+static enum pstrhttp_backend any_backend(void) {
+    return pstrhttp_has_backend(PSTRHTTP_BACKEND_HTTP1)
+            || pstrhttp_has_backend(PSTRHTTP_BACKEND_MICROHTTPD)
+        ? PSTRHTTP_BACKEND_AUTO
+        : PSTRHTTP_BACKEND_FASTCGI;
+}
+
 static int test_null_options(int seed, int i) {
     (void)seed, (void)i;
     errno = 0;
@@ -55,6 +63,11 @@ static int test_has_backend(int seed, int i) {
     PF_ASSERT_ALWAYS(pstrhttp_has_backend(PSTRHTTP_BACKEND_HTTP1));
 #else
     PF_ASSERT_ALWAYS(!pstrhttp_has_backend(PSTRHTTP_BACKEND_HTTP1));
+#endif
+#ifdef PSTRHTTP_HAS_FASTCGI
+    PF_ASSERT_ALWAYS(pstrhttp_has_backend(PSTRHTTP_BACKEND_FASTCGI));
+#else
+    PF_ASSERT_ALWAYS(!pstrhttp_has_backend(PSTRHTTP_BACKEND_FASTCGI));
 #endif
 #ifdef PSTRHTTP_HAS_MICROHTTPD
     PF_ASSERT_ALWAYS(pstrhttp_has_backend(PSTRHTTP_BACKEND_MICROHTTPD));
@@ -115,7 +128,7 @@ static int test_backend_options_mismatch(int seed, int i) {
 }
 
 static int test_init_error(int seed, int i) {
-    struct pstrhttp_opt opt = { .init = init_eperm };
+    struct pstrhttp_opt opt = { .backend = any_backend(), .init = init_eperm };
     (void)seed, (void)i;
 
     errno = 0;
@@ -131,7 +144,9 @@ static int test_init_error(int seed, int i) {
 
 static int test_init_called_once(int seed, int i) {
     int calls = 0;
-    struct pstrhttp_opt opt = { .init = init_ok, .user = &calls };
+    struct pstrhttp_opt opt = { .backend = any_backend(),
+                                .init = init_ok,
+                                .user = &calls };
     pstrhttp_t *srv;
     (void)seed, (void)i;
 

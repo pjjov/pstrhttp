@@ -140,22 +140,16 @@ static void dispatch_kick(pstrhttp_ctx_t *ctx) {
     wake(c, &c->kicked);
 }
 
+/* Never the backend of a server, so it has no lifecycle, and nothing
+   upgrades without CAP_WS. */
 const struct pstrhttp__backend pstrhttp__backend_dispatch = {
     .name = "dispatch",
     .id = PSTRHTTP_BACKEND_AUTO,
     .caps = PSTRHTTP__CAP_SUSPEND | PSTRHTTP__CAP_STREAM,
-    .create = pstrhttp__stub_create,
-    .destroy = pstrhttp__stub_server,
-    .run = pstrhttp__stub_run,
-    .start = pstrhttp__stub_run,
-    .stop = pstrhttp__stub_server,
-    .join = pstrhttp__stub_server,
-    .port = pstrhttp__stub_port,
     .send = dispatch_send,
     .park = dispatch_park,
     .unpark = dispatch_unpark,
     .kick = dispatch_kick,
-    .upgrade = pstrhttp__stub_ctx,
 };
 
 /* ------------------------------------------------------------------------ */

@@ -3,8 +3,8 @@
 
 option('microhttpd', type: 'feature', value: 'auto',
     description: 'Build the libmicrohttpd backend')
-option('fastcgi', type: 'feature', value: 'auto',
-    description: 'Build the FastCGI backend')
+option('fastcgi', type: 'feature', value: 'enabled',
+    description: 'Build the built-in FastCGI backend')
 option('http1', type: 'feature', value: 'enabled',
     description: 'Build the built-in HTTP/1.1 backend')
 option('json', type: 'feature', value: 'auto',

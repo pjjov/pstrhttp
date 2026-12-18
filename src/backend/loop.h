@@ -9,7 +9,8 @@
 
     loop.c owns sockets, threads, timers, limits and shutdown, and moves a
     connection through the states of an exchange. A `pstrhttp__wire` turns
-    bytes into requests and responses into bytes: backend/http1.c is one.
+    bytes into requests and responses into bytes: backend/http1.c and
+    backend/fastcgi.c have one each.
     Everything here runs on the loop thread of the connection.
 */
 
@@ -18,6 +19,7 @@
 
 #include "backend.h"
 
+#include "fcgi.h"
 #include "h1.h"
 
 #include <cpolyfill/poller.h>
@@ -110,6 +112,15 @@ struct pstrhttp__conn {
             struct pstrhttp__h1_chunked decoder;
             int minor;
         } h1;
+        struct {
+            struct pstrhttp__fcgi_reader reader;
+            unsigned id;
+            bool open; /** From BEGIN_REQUEST to the END_REQUEST sent */
+            bool keep; /** FCGI_KEEP_CONN */
+            bool hasLength;
+            uint64_t length; /** CONTENT_LENGTH, if `hasLength` */
+            uint64_t received;
+        } fcgi;
     } u;
 };
 
@@ -255,11 +266,11 @@ int pstrhttp__loops_send(pstrhttp_ctx_t *ctx);
 int pstrhttp__loops_park(pstrhttp_ctx_t *ctx);
 void pstrhttp__loops_post(pstrhttp_ctx_t *ctx);
 
-#define PSTRHTTP__LOOP_BACKEND                                      \
-    .destroy = pstrhttp__loops_destroy, .run = pstrhttp__loops_run, \
-    .start = pstrhttp__loops_start, .stop = pstrhttp__loops_stop,   \
-    .join = pstrhttp__loops_join, .port = pstrhttp__loops_port,     \
-    .send = pstrhttp__loops_send, .park = pstrhttp__loops_park,     \
+#define PSTRHTTP__LOOP_BACKEND(m_destroy)                         \
+    .destroy = m_destroy, .run = pstrhttp__loops_run,             \
+    .start = pstrhttp__loops_start, .stop = pstrhttp__loops_stop, \
+    .join = pstrhttp__loops_join, .port = pstrhttp__loops_port,   \
+    .send = pstrhttp__loops_send, .park = pstrhttp__loops_park,   \
     .unpark = pstrhttp__loops_post, .kick = pstrhttp__loops_post
 
 #endif /* PSTRHTTP_LOOP_H */

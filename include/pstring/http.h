@@ -209,8 +209,8 @@ typedef int(pstrhttp_part_fn)(
 /* ------------------------------------------------------------------------ */
 
 /** Resource limits. Zero means the library default. Timeouts are the ones
-    of the built-in HTTP/1.1 server; it also refuses requests with more
-    than 128 header fields (431). */
+    of the built-in servers; they also refuse requests with more than
+    128 header fields (431). */
 struct pstrhttp_limits {
     size_t maxBody;        /** Bytes of a buffered request body (1 MiB) */
     size_t maxHeaders;     /** Bytes of the request line and headers (16 KiB) */
@@ -226,7 +226,7 @@ struct pstrhttp_limits {
 };
 
 /** TLS settings. TLS is enabled when `certFile` is set. The built-in
-    HTTP/1.1 server has none (ENOTSUP): use another backend, or a reverse
+    servers have none (ENOTSUP): use another backend, or a reverse
     proxy with `PSTRHTTP_OPT_TRUST_PROXY`. */
 struct pstrhttp_tls {
     const char *certFile;    /** PEM certificate chain */

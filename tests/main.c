@@ -30,6 +30,13 @@ static const pf_suite_t suites[] = {
     { "h1", 1, h1_tests },
     { "http1-only", 1, http1_only_tests },
 #endif
+#ifdef PSTRHTTP_HAS_FASTCGI
+    { "fcgi", 1, fcgi_tests },
+    #ifdef GATEWAY
+    { "fastcgi", 1, fastcgi_tests },
+    #endif
+    { "fastcgi-only", 1, fastcgi_only_tests },
+#endif
 #ifdef PSTRHTTP_TEST_JSON
     { "json", 1, json_tests },
 #endif

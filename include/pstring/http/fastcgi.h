@@ -5,11 +5,39 @@
     SPDX-License-Identifier: Apache-2.0
 */
 
-/*  FastCGI backend (libfcgi).
+/*  FastCGI backend, for running behind a web server.
 
-    Installed only when the library is built with this backend. The web
-    server in front handles TLS, so `pstrhttp_opt.tls` is ignored, and
-    WebSocket endpoints make `pstrhttp_open` fail with ENOTSUP.
+    Built in, without libfcgi, on the same event loop as the built-in
+    HTTP/1.1 server: exchanges can be suspended, responses streamed, and
+    `ioThreads` and `workers` mean the same. Never picked by
+    `PSTRHTTP_BACKEND_AUTO`. Only the responder role exists, and a
+    connection serves one request at a time, as web servers expect.
+
+    It listens on, in this order: the socket of `PSTRHTTP_OPT_SOCKET`, the
+    UNIX socket `path`, the socket the web server (or `spawn-fcgi`) passed
+    as standard input, if that is a listening socket, or `address` and
+    `port`. Anyone who can connect can claim to be any client, so let only
+    the web server: if `FCGI_WEB_SERVER_ADDRS` is set (IP addresses,
+    separated by commas), TCP connections from others are closed.
+
+    What the web server says is trusted:
+    - `REMOTE_ADDR` is the client address, `HTTPS` (not `off`) or a
+      `REQUEST_SCHEME` of `https` make the request secure.
+    - The target is `REQUEST_URI`, or without it `SCRIPT_NAME`,
+      `PATH_INFO` and `QUERY_STRING`. Routes see the full path, whatever
+      part of it the web server maps to the application.
+    - Headers come from `HTTP_*`, where `-` and `_` can't be told apart:
+      they are all `-` here.
+
+    Server options:
+    - TLS is the web server's: `pstrhttp_opt.tls` gives ENOTSUP, and so
+      do WebSocket endpoints, which FastCGI can't carry.
+    - `maxHeaders` limits all variables, with 4 KiB on top for the ones
+      that aren't headers; more get 431.
+    - `maxPerAddress` is ignored: connections are the web server's.
+    - Streamed responses may be buffered by the web server; nginx doesn't
+      if the response has `X-Accel-Buffering: no`, Apache with
+      `flushpackets=on`.
 */
 
 #ifndef PSTRING_HTTP_FASTCGI_H
@@ -26,19 +54,22 @@ struct pstrhttp_fastcgi_opt {
     /** Must be `PSTRHTTP_BACKEND_FASTCGI`. */
     enum pstrhttp_backend backend;
 
-    /** Path of a UNIX socket or `:port` to listen on, or NULL to use the
-        socket inherited from the web server (`FCGI_LISTENSOCK_FILENO`).
-        Overrides `address` and `port`. */
-    const char *bind;
+    /** Path of a UNIX socket to listen on, or NULL. Created with the
+        permissions the umask leaves, replacing a socket nobody listens on
+        anymore, and removed by `pstrhttp_close`. A leading `@` means the
+        abstract namespace on Linux. `pstrhttp_port` returns 0. */
+    const char *path;
 
-    /** Listen queue length, 0 for the default. */
+    /** Listen queue length of that socket, 0 for the default. */
     int backlog;
 };
 
-/** Returns the `FCGX_Request *` of an exchange, or NULL with another
-    backend. Include `<fcgiapp.h>` to use it.
-*/
-PSTR_API void *pstrhttp_fastcgi_request(pstrhttp_ctx_t *ctx);
+/** Returns a variable sent by the web server, such as `DOCUMENT_ROOT` or
+    `REMOTE_USER`, valid until the end of the exchange. Names are
+    case-sensitive. NULL if it wasn't sent, or with another backend. */
+PSTR_API const pstring_t *pstrhttp_fastcgi_param(
+    pstrhttp_ctx_t *ctx, const char *name
+);
 
 #ifdef __cplusplus
 }
