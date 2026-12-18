@@ -114,8 +114,7 @@ static const char days[7][4] = {
 static const char months[12][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 
-/* Writes an IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`). */
-static void http_date(time_t t, char out[64]) {
+void pstrhttp__http_date(time_t t, char out[64]) {
     struct tm tm;
 
     if (!pf_gmtime_r(&t, &tm)) {
@@ -395,7 +394,7 @@ int pstrhttp__file_respond(
     size = st.size;
 
     make_etag(&st, etag);
-    http_date(st.mtime.tv_sec, date);
+    pstrhttp__http_date(st.mtime.tv_sec, date);
 
     /* Validators also go on 304 responses. */
     pstrhttp_remove_header(ctx, "Content-Range");

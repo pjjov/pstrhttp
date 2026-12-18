@@ -389,12 +389,11 @@ struct rate_limit {
     allocator_t *allocator;
     uint64_t interval; /** ns between requests */
     uint64_t burst;    /** ns a TAT may be ahead of now */
-    uint64_t k0, k1;   /** SipHash key */
+    uint64_t key[2];   /** SipHash key */
     size_t shards;     /** Initialized shards, for cleanup */
     rl_shard shard[RL_SHARDS];
 };
 
-/* SipHash-1-3 over the 48 bytes of an `rl_addr`. */
 #define ROTL(x, b) (uint64_t)(((x) << (b)) | ((x) >> (64 - (b))))
 
 static void sipround(uint64_t v[4]) {
@@ -418,25 +417,26 @@ static uint64_t load64(const unsigned char *p) {
     return x;
 }
 
-static uint64_t rl_siphash(const struct rate_limit *rl, const rl_addr *a) {
-    const unsigned char *in = (const unsigned char *)a;
+uint64_t pstrhttp__siphash(
+    const uint64_t key[2], const void *data, size_t length
+) {
+    const unsigned char *in = data;
     uint64_t v[4] = {
-        rl->k0 ^ 0x736f6d6570736575ull,
-        rl->k1 ^ 0x646f72616e646f6dull,
-        rl->k0 ^ 0x6c7967656e657261ull,
-        rl->k1 ^ 0x7465646279746573ull,
+        key[0] ^ 0x736f6d6570736575ull,
+        key[1] ^ 0x646f72616e646f6dull,
+        key[0] ^ 0x6c7967656e657261ull,
+        key[1] ^ 0x7465646279746573ull,
     };
     uint64_t m;
 
-    /* `sizeof(rl_addr)` is a multiple of 8, so the last block only holds
-       the length. */
-    for (size_t i = 0; i + 8 <= sizeof(*a); i += 8) {
+    /* A multiple of 8, so the last block only holds the length. */
+    for (size_t i = 0; i + 8 <= length; i += 8) {
         m = load64(in + i);
         v[3] ^= m;
         sipround(v);
         v[0] ^= m;
     }
-    m = (uint64_t)sizeof(*a) << 56;
+    m = (uint64_t)length << 56;
     v[3] ^= m;
     sipround(v);
     v[0] ^= m;
@@ -446,6 +446,10 @@ static uint64_t rl_siphash(const struct rate_limit *rl, const rl_addr *a) {
     sipround(v);
     sipround(v);
     return v[0] ^ v[1] ^ v[2] ^ v[3];
+}
+
+static uint64_t rl_siphash(const struct rate_limit *rl, const rl_addr *a) {
+    return pstrhttp__siphash(rl->key, a, sizeof(*a));
 }
 
 static iter_hash_t rl_hash(const void *key, void *user) {
@@ -590,8 +594,8 @@ PSTR_API int pstrhttp_use_rate_limit(
     rl->allocator = srv->allocator;
     rl->interval = window / requests ? window / requests : 1;
     rl->burst = window - rl->interval;
-    rl->k0 = pf_random_u64();
-    rl->k1 = pf_random_u64();
+    rl->key[0] = pf_random_u64();
+    rl->key[1] = pf_random_u64();
 
     for (; rl->shards < RL_SHARDS; rl->shards++) {
         rl_shard *shard = &rl->shard[rl->shards];

@@ -28,6 +28,7 @@
 #include <pstring/format.h>
 #include <pstring/transform.h>
 #include <stdbool.h>
+#include <time.h>
 
 struct pstrhttp__backend;
 struct pstrhttp__cors;
@@ -500,8 +501,19 @@ void pstrhttp__cors_find(pstrhttp_ctx_t *ctx);
     of unmatched requests). Returns `PSTRHTTP_END` or a negative errno. */
 int pstrhttp__cors_preflight(pstrhttp_ctx_t *ctx);
 
+/** SipHash-1-3 of `length` bytes, a multiple of 8 below 256, for dicts
+    keyed by what clients send. */
+uint64_t pstrhttp__siphash(
+    const uint64_t key[2], const void *data, size_t length
+);
+
 /** Addresses tracked by the rate limits of `node`, for tests. */
 size_t pstrhttp__rate_limit_count(const pstrhttp_node_t *node);
+
+/* Files (file.c) */
+
+/** Writes an IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`). */
+void pstrhttp__http_date(time_t t, char out[64]);
 
 /* WebSockets (ws.c) */
 

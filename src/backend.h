@@ -140,6 +140,19 @@ const struct pstrhttp__backend *pstrhttp__backend_find(
     enum pstrhttp_backend id
 );
 
+/* Socket helpers for backends (backend/net.c). */
+
+/** Binds the listening socket from the server options, or takes the
+    user's (`*owned` is false: don't close it), and finds its port. On
+    failure `*sock` is only set if `*owned`. Returns 0 or an errno code. */
+int pstrhttp__listen(
+    pstrhttp_t *srv, pf_socket_t *sock, bool *owned, int *port
+);
+
+/** Writes an IP address without its port, IPv4-mapped IPv6 addresses
+    (dual stack) as plain IPv4; "" for other families and NULL. */
+void pstrhttp__address_text(const struct sockaddr *sa, char *out, size_t size);
+
 /* Backend -> core.
 
    An exchange goes:

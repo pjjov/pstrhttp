@@ -3,6 +3,7 @@
 
 src = files(
     'backend/dispatch.c',
+    'backend/net.c',
     'backend/stub.c',
     'ctx.c',
     'file.c',

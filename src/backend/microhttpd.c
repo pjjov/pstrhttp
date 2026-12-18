@@ -234,34 +234,6 @@ static void upgrade_leave(struct mhd *m) {
 /* Exchanges                                                                */
 /* ------------------------------------------------------------------------ */
 
-/* Writes the client address, without the port; IPv4-mapped IPv6
-   addresses (dual stack) as plain IPv4. */
-static void client_address(struct MHD_Connection *c, char *out, size_t size) {
-    const union MHD_ConnectionInfo *info;
-    const struct sockaddr *sa;
-
-    out[0] = '\0';
-    info = MHD_get_connection_info(c, MHD_CONNECTION_INFO_CLIENT_ADDRESS);
-    if (!info || !info->client_addr)
-        return;
-
-    sa = info->client_addr;
-    if (sa->sa_family == AF_INET) {
-        const struct sockaddr_in *in4 = (const struct sockaddr_in *)sa;
-        pf_inet_ntop(AF_INET, &in4->sin_addr, out, size);
-    } else if (sa->sa_family == AF_INET6) {
-        static const unsigned char mapped[12] = { 0, 0, 0, 0, 0,    0,
-                                                  0, 0, 0, 0, 0xff, 0xff };
-        const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)sa;
-        const unsigned char *a = (const unsigned char *)&in6->sin6_addr;
-
-        if (memcmp(a, mapped, sizeof(mapped)) == 0)
-            pf_inet_ntop(AF_INET, a + 12, out, size);
-        else
-            pf_inet_ntop(AF_INET6, a, out, size);
-    }
-}
-
 /* Request headers as two arrays of slices of libmicrohttpd's strings. */
 struct headers {
     pstring_t *names, *values;
@@ -300,6 +272,7 @@ static pstrhttp_ctx_t *begin(struct req *r, const char *method) {
     struct pstrhttp__request q = { 0 };
     struct headers h = { 0 };
     pstrhttp_ctx_t *ctx = NULL;
+    const union MHD_ConnectionInfo *info;
     char address[64];
     size_t size;
     int count;
@@ -318,7 +291,12 @@ static pstrhttp_ctx_t *begin(struct req *r, const char *method) {
     }
 
     MHD_get_connection_values_n(r->connection, MHD_HEADER_KIND, add_header, &h);
-    client_address(r->connection, address, sizeof(address));
+    info = MHD_get_connection_info(
+        r->connection, MHD_CONNECTION_INFO_CLIENT_ADDRESS
+    );
+    pstrhttp__address_text(
+        info ? info->client_addr : NULL, address, sizeof(address)
+    );
 
     pstrwrap(&q.method, (char *)method, 0, 0);
     pstrwrapb(&q.target, req_uri(r), r->uriLength, r->uriLength);
@@ -971,51 +949,6 @@ static int configure(struct mhd *m) {
     return 0;
 }
 
-/* Binds the listening socket, or takes the user's. */
-static int bind_socket(struct mhd *m) {
-    const struct pstrhttp_opt *opt = &m->srv->opt;
-    pf_sockaddr_t addr;
-    char service[16];
-    const char *host;
-    int rc, port;
-
-    if (opt->flags & PSTRHTTP_OPT_SOCKET) {
-        m->listen = (pf_socket_t)opt->socket;
-        m->ownsListen = false;
-    } else {
-        if (opt->port < 0 || opt->port > 65535)
-            return EINVAL;
-
-        /* No address: IPv4 only, or both with PSTRHTTP_OPT_IPV6. */
-        host = opt->address;
-        if (!host && !(opt->flags & PSTRHTTP_OPT_IPV6))
-            host = "0.0.0.0";
-
-        snprintf(service, sizeof(service), "%d", opt->port);
-        rc = pf_tcp_listen(&m->listen, host, service, 0);
-        if (rc) {
-            pstrhttp__log(
-                m->srv,
-                PSTRHTTP_LOG_ERROR,
-                "can't listen on %s port %d: %s",
-                host ? host : "[::]",
-                opt->port,
-                pf_strerror(rc)
-            );
-            return pf_errno(rc);
-        }
-        m->ownsListen = true;
-    }
-
-    rc = pf_getsockname(m->listen, &addr);
-    port = rc ? rc : pf_sockaddr_port(&addr);
-    if (port < 0)
-        return pf_errno(port);
-
-    m->port = port;
-    return 0;
-}
-
 static void mhd_destroy(pstrhttp_t *srv) {
     struct mhd *m = srv->backendData;
 
@@ -1067,7 +1000,7 @@ static int mhd_create(pstrhttp_t *srv) {
         goto fail;
     }
 
-    rc = bind_socket(m);
+    rc = pstrhttp__listen(srv, &m->listen, &m->ownsListen, &m->port);
     if (!rc)
         rc = configure(m);
     if (!rc)
