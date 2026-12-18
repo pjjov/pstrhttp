@@ -125,7 +125,7 @@ enum pstrhttp_backend {
     PSTRHTTP_BACKEND_MICROHTTPD, /** libmicrohttpd, `pstring/http/microhttpd.h` */
     PSTRHTTP_BACKEND_LWS,        /** libwebsockets, `pstring/http/lws.h` */
     PSTRHTTP_BACKEND_FASTCGI,    /** FastCGI, `pstring/http/fastcgi.h` */
-    PSTRHTTP_BACKEND_HTTP1,      /** Built-in HTTP/1.1 server */
+    PSTRHTTP_BACKEND_HTTP1,      /** Built-in HTTP/1.1 server, without TLS */
 };
 
 /** Returns non-zero if `backend` was built into this library. */
@@ -209,7 +209,9 @@ typedef int(pstrhttp_part_fn)(
 /* Server                                                                   */
 /* ------------------------------------------------------------------------ */
 
-/** Resource limits. Zero means the library default. */
+/** Resource limits. Zero means the library default. Timeouts are the ones
+    of the built-in HTTP/1.1 server; it also refuses requests with more
+    than 128 header fields (431). */
 struct pstrhttp_limits {
     size_t maxBody;        /** Bytes of a buffered request body (1 MiB) */
     size_t maxHeaders;     /** Bytes of the request line and headers (16 KiB) */
@@ -217,14 +219,16 @@ struct pstrhttp_limits {
     size_t maxPerAddress;  /** Simultaneous connections from one address */
     size_t maxWsMessage;   /** Bytes of one WebSocket message, either
                                way (1 MiB) */
-    unsigned headerTimeoutMs; /** Time to receive the request headers */
-    unsigned bodyTimeoutMs;   /** Time between two body chunks */
+    unsigned headerTimeoutMs; /** Time to receive the request headers (30 s) */
+    unsigned bodyTimeoutMs;   /** Time between two body chunks (60 s) */
     unsigned idleTimeoutMs;   /** Keep-alive time between requests, and
                                   WebSocket silence: a ping after half,
                                   dropped after all of it (60 s) */
 };
 
-/** TLS settings. TLS is enabled when `certFile` is set. */
+/** TLS settings. TLS is enabled when `certFile` is set. The built-in
+    HTTP/1.1 server has none (ENOTSUP): use another backend, or a reverse
+    proxy with `PSTRHTTP_OPT_TRUST_PROXY`. */
 struct pstrhttp_tls {
     const char *certFile;    /** PEM certificate chain */
     const char *keyFile;     /** PEM private key */
@@ -585,7 +589,9 @@ PSTR_API const pstring_t *pstrhttp_bearer(pstrhttp_ctx_t *ctx);
     should check it and stop early. A suspended exchange still needs its
     `pstrhttp_resume`, but nothing more runs and nothing is sent.
     A backend may only notice a disconnection once the exchange runs
-    again: libmicrohttpd doesn't watch suspended connections.
+    again: libmicrohttpd doesn't watch suspended connections. The built-in
+    HTTP/1.1 server does, and takes a client that shut down its sending
+    side for one that left.
 */
 PSTR_API int pstrhttp_aborted(pstrhttp_ctx_t *ctx);
 

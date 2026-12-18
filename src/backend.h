@@ -67,8 +67,9 @@ struct pstrhttp__backend {
     /** Sends the response of `ctx`: `ctx->status`, `ctx->resHeaders` and
         the body: `ctx->resLength` bytes of `ctx->resFd` from
         `ctx->resOffset` when `resFd >= 0` (backends with
-        `PSTRHTTP__CAP_FD` take the descriptor and set `resFd` to -1; for
-        the others the core reads it into `resBody` first), else
+        `PSTRHTTP__CAP_FD` take the descriptor and set `resFd` to -1, or
+        use it until `pstrhttp__exchange_done`, which closes it; for the
+        others the core reads it into `resBody` first), else
         `ctx->resBody`. The backend adds the framing
         headers (`Content-Length` or chunked encoding) and leaves the body
         out when `pstrhttp__response_has_body` is false. Once the response
@@ -202,7 +203,8 @@ int pstrhttp__exchange_run(pstrhttp_ctx_t *ctx);
     `exchange_run` returned `PSTRHTTP__RUN_BODY`. Never runs hooks.
     Returns 0, or an errno code (EMSGSIZE over the limit, or the error of
     a body callback) when the core stops reading: the exchange failed,
-    the backend discards the rest of the body and calls `exchange_run`. */
+    the backend calls `exchange_run` and discards the rest of the body,
+    in either order. */
 int pstrhttp__exchange_body(
     pstrhttp_ctx_t *ctx, const char *data, size_t length
 );

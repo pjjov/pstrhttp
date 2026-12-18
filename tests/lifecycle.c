@@ -140,14 +140,6 @@ static int test_init_called_once(int seed, int i) {
     opt.address = "127.0.0.1";
     srv = pstrhttp_open(&opt);
     PF_ASSERT_ALWAYS_EQ(calls, 1);
-
-    /* Only libmicrohttpd is implemented; the built-in HTTP/1.1 backend
-       (M8) still fails with ENOSYS. */
-    if (!pstrhttp_has_backend(PSTRHTTP_BACKEND_MICROHTTPD)) {
-        PF_ASSERT_ALWAYS_NULL(srv);
-        PF_ASSERT_ALWAYS_EQ(errno, ENOSYS);
-        return PF_TEST_PASS;
-    }
     PF_ASSERT_ALWAYS_NOT_NULL(srv);
 
     PF_ASSERT_ALWAYS_NOT_NULL(pstrhttp_root(srv));
