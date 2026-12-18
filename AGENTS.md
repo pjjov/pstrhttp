@@ -51,7 +51,8 @@ src/ws.c                        WebSocket handshake checks and the per-server
                                 close handshake, shutdown)
 src/backend/<name>.c            one file per backend (dispatch = in-process tests,
                                 microhttpd = libmicrohttpd >= 1.0,
-                                http1 = built-in HTTP/1.1 server on loop.c)
+                                http1 = built-in HTTP/1.1 server on loop.c,
+                                fastcgi = FastCGI responder on loop.c)
 src/backend/loop.{c,h}           event loop shared by the backends that speak a
                                 protocol themselves: sockets, threads, timers,
                                 limits, shutdown; a `pstrhttp__wire` adds the
@@ -59,12 +60,16 @@ src/backend/loop.{c,h}           event loop shared by the backends that speak a
 src/backend/net.c               listening socket and address helpers
 src/h1.{c,h}                    strict HTTP/1.1 request head and chunked body
                                 parser, no I/O (used by backend/http1.c)
-src/backend/stub.c              placeholders until a backend is implemented
+src/fcgi.{c,h}                  FastCGI record reader and CGI variables ->
+                                request, no I/O (used by backend/fastcgi.c)
 src/json.c                      built only with the `json` option
 tests/main.c, tests/tests.h     test runner; one `<file>_tests[]` per suite
 tests/server.c                  backend tests, run against every network backend
 tests/http1.c                   what only the built-in server does
-tests/client.{c,h}              blocking HTTP client for both
+tests/fastcgi.c                 the FastCGI backend, record by record
+tests/client.{c,h}              blocking HTTP client for the backend tests
+tests/gateway.{c,h}             HTTP -> FastCGI gateway, so the FastCGI backend
+                                runs tests/server.c too
 tests/<area>.c                  unit tests, linked against private symbols
 tests/headers.{c,cpp}           public headers compile as C and C++
 fuzz/<parser>.c, fuzz/corpus/   libFuzzer targets and seed inputs
@@ -89,7 +94,7 @@ it matters) and check a property besides not crashing: the multipart one
 parses each input whole and in chunks and compares the events. Run a
 target after changing its parser; add crashing inputs to the corpus.
 
-Backends and JSON are meson features (`-Dmicrohttpd=enabled`, `-Dfastcgi=`,
+Backends and JSON are meson features (`-Dmicrohttpd=enabled`, `-Dfastcgi=disabled`,
 `-Dhttp1=disabled`, `-Djson=`). Backend options structs
 start with `enum pstrhttp_backend backend;`, which `pstrhttp_open` checks.
 Tests that need a backend skip (`pf_test_skip`, exit 77) when it isn't
@@ -173,20 +178,24 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
   exactly once, from that thread. Other threads only queue frames under
   the connection's lock and schedule it; a connection is freed only by
   the loop, after `close` returned.
-- A connection of the built-in server belongs to one loop thread
+- A connection of the built-in servers (http1, fastcgi) belongs to one loop thread
   (`src/backend/loop.c`). Other threads only `post` it to the loop's
   mailbox, and only while it waits for that (parked, asleep, or with the
   WebSocket thread), so it is never posted twice. Such a connection can
   only be closed after `pstrhttp__exchange_cancel` or
   `pstrhttp__stream_close` succeeded (`detach`).
+- What a protocol looks like on the wire stays in its `pstrhttp__wire`;
+  states, timers, limits and shutdown stay in loop.c.
+- `pstrwrap` with length 0 means `strlen`: wrap bytes from the network
+  with `pstrwrapb`.
 - The HTTP/1.1 parser refuses anything two implementations could read
   differently (request smuggling); don't relax it for a client.
 - `pstrhttp_stop` only touches lock-free atomics and the backend's
   async-signal-safe wake.
 - Core code never includes a backend library header. Backend-specific
   code lives in `src/backend/<name>.c` and `include/pstring/http/<name>.h`.
-- Parsers (request line, chunked bodies, headers, query, cookies,
-  multipart, WebSocket frames, paths) treat input as hostile: bounded, no recursion, and each
+- Parsers (request line, chunked bodies, headers, FastCGI records and
+  variables, query, cookies, multipart, WebSocket frames, paths) treat input as hostile: bounded, no recursion, and each
   has a unit test for malformed input.
 
 ## Git
