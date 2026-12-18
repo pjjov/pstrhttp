@@ -51,7 +51,11 @@ src/ws.c                        WebSocket handshake checks and the per-server
                                 close handshake, shutdown)
 src/backend/<name>.c            one file per backend (dispatch = in-process tests,
                                 microhttpd = libmicrohttpd >= 1.0,
-                                http1 = built-in event loop server)
+                                http1 = built-in HTTP/1.1 server on loop.c)
+src/backend/loop.{c,h}           event loop shared by the backends that speak a
+                                protocol themselves: sockets, threads, timers,
+                                limits, shutdown; a `pstrhttp__wire` adds the
+                                protocol
 src/backend/net.c               listening socket and address helpers
 src/h1.{c,h}                    strict HTTP/1.1 request head and chunked body
                                 parser, no I/O (used by backend/http1.c)
@@ -170,7 +174,7 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
   the connection's lock and schedule it; a connection is freed only by
   the loop, after `close` returned.
 - A connection of the built-in server belongs to one loop thread
-  (`src/backend/http1.c`). Other threads only `post` it to the loop's
+  (`src/backend/loop.c`). Other threads only `post` it to the loop's
   mailbox, and only while it waits for that (parked, asleep, or with the
   WebSocket thread), so it is never posted twice. Such a connection can
   only be closed after `pstrhttp__exchange_cancel` or
