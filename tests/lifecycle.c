@@ -67,7 +67,6 @@ static int test_has_backend(int seed, int i) {
 static int test_missing_backend(int seed, int i) {
     static const enum pstrhttp_backend all[] = {
         PSTRHTTP_BACKEND_MICROHTTPD,
-        PSTRHTTP_BACKEND_LWS,
         PSTRHTTP_BACKEND_FASTCGI,
         PSTRHTTP_BACKEND_HTTP1,
     };

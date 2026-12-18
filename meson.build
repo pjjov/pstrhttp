@@ -41,12 +41,6 @@ microhttpd_dep = dependency(
     required: get_option('microhttpd'),
 )
 
-lws_dep = dependency(
-    'libwebsockets',
-    version: '>= 4.0.0',
-    required: get_option('lws'),
-)
-
 fastcgi_dep = dependency('fcgi', required: false)
 if not fastcgi_dep.found()
     fastcgi_dep = cc.find_library(
@@ -58,7 +52,6 @@ endif
 
 backends = {
     'microhttpd': microhttpd_dep,
-    'lws': lws_dep,
     'fastcgi': fastcgi_dep,
 }
 
@@ -128,7 +121,6 @@ endif
 summary(
     {
         'libmicrohttpd': microhttpd_dep.found(),
-        'libwebsockets': lws_dep.found(),
         'FastCGI': fastcgi_dep.found(),
         'HTTP/1.1': http1_enabled,
     },

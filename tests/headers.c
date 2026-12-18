@@ -9,7 +9,6 @@
     headers include http.h first, so including them first checks that. */
 
 #include <pstring/http/fastcgi.h>
-#include <pstring/http/lws.h>
 #include <pstring/http/microhttpd.h>
 #ifdef PSTRHTTP_TEST_JSON
     #include <pstring/http/json.h>

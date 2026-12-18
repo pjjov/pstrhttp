@@ -9,7 +9,7 @@ pstrhttp is a C11 HTTP server framework built on pstring, libiter,
 allocator_t and cpolyfill. The public API is a node tree (root, groups,
 routes) built once in an initialization callback, a request pipeline of
 BEFORE/handler/AFTER/ERROR steps, and pluggable backends (libmicrohttpd,
-FastCGI, libwebsockets, a built-in HTTP/1.1 server and an in-process test
+FastCGI, a built-in HTTP/1.1 server and an in-process test
 backend).
 
 The public header [include/pstring/http.h](include/pstring/http.h) is the
@@ -21,7 +21,7 @@ disagree, fix one of them and say which in the commit message.
 ```
 include/pstring/http.h          public API (backend-agnostic)
 include/pstring/http/<name>.h   backend options and native handles
-                                (microhttpd, lws, fastcgi)
+                                (microhttpd, fastcgi)
 include/pstring/http/json.h     JSON helpers over pstring-serde (optional)
 src/internal.h                  private types shared by core and backends
 src/backend.h                   private backend vtable and backend -> core calls
@@ -89,8 +89,8 @@ it matters) and check a property besides not crashing: the multipart one
 parses each input whole and in chunks and compares the events. Run a
 target after changing its parser; add crashing inputs to the corpus.
 
-Backends and JSON are meson features (`-Dmicrohttpd=enabled`, `-Dlws=`,
-`-Dfastcgi=`, `-Dhttp1=disabled`, `-Djson=`). Backend options structs
+Backends and JSON are meson features (`-Dmicrohttpd=enabled`, `-Dfastcgi=`,
+`-Dhttp1=disabled`, `-Djson=`). Backend options structs
 start with `enum pstrhttp_backend backend;`, which `pstrhttp_open` checks.
 Tests that need a backend skip (`pf_test_skip`, exit 77) when it isn't
 built. Backend tests (`tests/server.c`) run a real server on

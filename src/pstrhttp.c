@@ -30,9 +30,6 @@ static const struct pstrhttp__backend *const auto_order[] = {
 #ifdef PSTRHTTP_HAS_HTTP1
     &pstrhttp__backend_http1,
 #endif
-#ifdef PSTRHTTP_HAS_LWS
-    &pstrhttp__backend_lws,
-#endif
     NULL,
 };
 
@@ -45,10 +42,6 @@ const struct pstrhttp__backend *pstrhttp__backend_find(
 #ifdef PSTRHTTP_HAS_MICROHTTPD
     case PSTRHTTP_BACKEND_MICROHTTPD:
         return &pstrhttp__backend_microhttpd;
-#endif
-#ifdef PSTRHTTP_HAS_LWS
-    case PSTRHTTP_BACKEND_LWS:
-        return &pstrhttp__backend_lws;
 #endif
 #ifdef PSTRHTTP_HAS_FASTCGI
     case PSTRHTTP_BACKEND_FASTCGI:

@@ -27,10 +27,6 @@ if microhttpd_dep.found()
     src += files('backend/microhttpd.c')
 endif
 
-if lws_dep.found()
-    src += files('backend/lws.c')
-endif
-
 if fastcgi_dep.found()
     src += files('backend/fastcgi.c')
 endif

@@ -123,7 +123,6 @@ enum pstrhttp_phase {
 enum pstrhttp_backend {
     PSTRHTTP_BACKEND_AUTO = 0,   /** Best one available in this build */
     PSTRHTTP_BACKEND_MICROHTTPD, /** libmicrohttpd, `pstring/http/microhttpd.h` */
-    PSTRHTTP_BACKEND_LWS,        /** libwebsockets, `pstring/http/lws.h` */
     PSTRHTTP_BACKEND_FASTCGI,    /** FastCGI, `pstring/http/fastcgi.h` */
     PSTRHTTP_BACKEND_HTTP1,      /** Built-in HTTP/1.1 server, without TLS */
 };

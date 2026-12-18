@@ -104,7 +104,6 @@ struct pstrhttp__backend {
 /* Built-in backends. Only the ones in this build are defined. */
 extern const struct pstrhttp__backend pstrhttp__backend_dispatch;
 extern const struct pstrhttp__backend pstrhttp__backend_microhttpd;
-extern const struct pstrhttp__backend pstrhttp__backend_lws;
 extern const struct pstrhttp__backend pstrhttp__backend_fastcgi;
 extern const struct pstrhttp__backend pstrhttp__backend_http1;
 
