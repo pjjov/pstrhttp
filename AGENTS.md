@@ -50,10 +50,17 @@ src/ws.c                        WebSocket handshake checks and the per-server
                                 WebSocket thread (poller, send queues, ping,
                                 close handshake, shutdown)
 src/backend/<name>.c            one file per backend (dispatch = in-process tests,
-                                microhttpd = libmicrohttpd >= 1.0)
+                                microhttpd = libmicrohttpd >= 1.0,
+                                http1 = built-in event loop server)
+src/backend/net.c               listening socket and address helpers
+src/h1.{c,h}                    strict HTTP/1.1 request head and chunked body
+                                parser, no I/O (used by backend/http1.c)
 src/backend/stub.c              placeholders until a backend is implemented
 src/json.c                      built only with the `json` option
 tests/main.c, tests/tests.h     test runner; one `<file>_tests[]` per suite
+tests/server.c                  backend tests, run against every network backend
+tests/http1.c                   what only the built-in server does
+tests/client.{c,h}              blocking HTTP client for both
 tests/<area>.c                  unit tests, linked against private symbols
 tests/headers.{c,cpp}           public headers compile as C and C++
 fuzz/<parser>.c, fuzz/corpus/   libFuzzer targets and seed inputs
@@ -82,10 +89,11 @@ Backends and JSON are meson features (`-Dmicrohttpd=enabled`, `-Dlws=`,
 `-Dfastcgi=`, `-Dhttp1=disabled`, `-Djson=`). Backend options structs
 start with `enum pstrhttp_backend backend;`, which `pstrhttp_open` checks.
 Tests that need a backend skip (`pf_test_skip`, exit 77) when it isn't
-built. Backend tests (`tests/microhttpd.c`) run a real server on
-127.0.0.1, port 0, against a minimal blocking cpolyfill socket client;
-they finish suspended exchanges from the test thread, so they stay
-deterministic. Tests link `pstrhttp_internal_dep`, a static copy of the
+built. Backend tests (`tests/server.c`) run a real server on
+127.0.0.1, port 0, against a minimal blocking cpolyfill socket client.
+Each is listed once in `TESTS` and runs per backend: behaviour they all
+must share belongs there, not in a backend's own file. They finish
+suspended exchanges from the test thread, so they stay deterministic. Tests link `pstrhttp_internal_dep`, a static copy of the
 library's objects, so they can call `pstrhttp__*` functions; add new test files to
 `tests/meson.build` and their suite to `tests/main.c`. Use `test_build`
 (tests/helpers.c) to build a server without a backend. Compare pointers
@@ -161,12 +169,20 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
   exactly once, from that thread. Other threads only queue frames under
   the connection's lock and schedule it; a connection is freed only by
   the loop, after `close` returned.
+- A connection of the built-in server belongs to one loop thread
+  (`src/backend/http1.c`). Other threads only `post` it to the loop's
+  mailbox, and only while it waits for that (parked, asleep, or with the
+  WebSocket thread), so it is never posted twice. Such a connection can
+  only be closed after `pstrhttp__exchange_cancel` or
+  `pstrhttp__stream_close` succeeded (`detach`).
+- The HTTP/1.1 parser refuses anything two implementations could read
+  differently (request smuggling); don't relax it for a client.
 - `pstrhttp_stop` only touches lock-free atomics and the backend's
   async-signal-safe wake.
 - Core code never includes a backend library header. Backend-specific
   code lives in `src/backend/<name>.c` and `include/pstring/http/<name>.h`.
-- Parsers (request line, headers, query, cookies, multipart, WebSocket
-  frames, paths) treat input as hostile: bounded, no recursion, and each
+- Parsers (request line, chunked bodies, headers, query, cookies,
+  multipart, WebSocket frames, paths) treat input as hostile: bounded, no recursion, and each
   has a unit test for malformed input.
 
 ## Git
