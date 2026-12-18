@@ -5,9 +5,11 @@
     SPDX-License-Identifier: Apache-2.0
 */
 
-/*  libmicrohttpd backend: a real server on 127.0.0.1, port 0, and a
-    minimal blocking HTTP client. Skipped when the backend isn't built. */
+/*  Behaviour every network backend shares: a real server on 127.0.0.1,
+    port 0, and the client in client.c. Each test runs once per backend
+    (see the list at the end), and is skipped if that isn't built. */
 
+#include "client.h"
 #include "tests.h"
 
 #include <cpolyfill/atomic.h>
@@ -29,274 +31,14 @@
     #include <pstring/http/microhttpd.h>
 #endif
 
-#define SKIP_UNLESS_BUILT()                                         \
-    do {                                                            \
-        if (!pstrhttp_has_backend(PSTRHTTP_BACKEND_MICROHTTPD))     \
-            return pf_test_skip("libmicrohttpd backend not built"); \
+/** Backend of the running test. */
+static enum pstrhttp_backend backend;
+
+#define SKIP_UNLESS_BUILT()                   \
+    do {                                      \
+        if (!pstrhttp_has_backend(backend))   \
+            return pf_test_skip("not built"); \
     } while (0)
-
-/* ------------------------------------------------------------------------ */
-/* Client                                                                   */
-/* ------------------------------------------------------------------------ */
-
-struct client {
-    pf_socket_t s;
-    char buf[32768];
-    size_t len;
-};
-
-struct reply {
-    int status;
-    char head[4096];
-    char body[8192];
-    size_t bodyLength;
-};
-
-static int client_open(struct client *c, int port) {
-    char service[16];
-    int rc;
-
-    c->len = 0;
-    snprintf(service, sizeof(service), "%d", port);
-    rc = pf_tcp_connect(&c->s, "127.0.0.1", service, NULL);
-    if (!rc)
-        rc = pf_socket_set_recv_timeout(c->s, 5000);
-    return rc;
-}
-
-static void client_close(struct client *c) {
-    pf_socket_close(c->s);
-    c->s = PF_SOCKET_INVALID;
-}
-
-static int client_send(struct client *c, const char *data) {
-    size_t length = strlen(data);
-
-    while (length) {
-        pf_ssize_t n = pf_send(c->s, data, length, 0);
-        if (n <= 0)
-            return -1;
-        data += n;
-        length -= (size_t)n;
-    }
-    return 0;
-}
-
-/* Reads more bytes; 0 on end of stream, -1 on error or timeout. */
-static int client_fill(struct client *c) {
-    pf_ssize_t n;
-
-    if (c->len == sizeof(c->buf))
-        return -1;
-    n = pf_recv(c->s, c->buf + c->len, sizeof(c->buf) - c->len, 0);
-    if (n < 0)
-        return -1;
-    c->len += (size_t)n;
-    return n > 0;
-}
-
-/* Finds a header in a block of `Name: value\r\n` lines, ignoring case,
-   and copies its value to a static buffer. */
-static const char *find_header(const char *head, const char *name) {
-    static char value[512];
-    size_t length = strlen(name);
-    const char *line = head;
-
-    while (line && *line) {
-        const char *eol = strstr(line, "\r\n");
-        size_t i;
-
-        for (i = 0; i < length; i++) {
-            char a = line[i], b = name[i];
-            if (a >= 'A' && a <= 'Z')
-                a += 32;
-            if (b >= 'A' && b <= 'Z')
-                b += 32;
-            if (a != b)
-                break;
-        }
-
-        if (i == length && line[length] == ':') {
-            const char *v = line + length + 1;
-            size_t n;
-
-            while (*v == ' ')
-                v++;
-            n = eol ? (size_t)(eol - v) : strlen(v);
-            if (n >= sizeof(value))
-                n = sizeof(value) - 1;
-            memcpy(value, v, n);
-            value[n] = '\0';
-            return value;
-        }
-        line = eol ? eol + 2 : NULL;
-    }
-    return NULL;
-}
-
-/* Returns the end of the response head in the buffer, or NULL. */
-static const char *head_end(const struct client *c) {
-    for (size_t i = 0; i + 4 <= c->len; i++) {
-        if (memcmp(c->buf + i, "\r\n\r\n", 4) == 0)
-            return c->buf + i;
-    }
-    return NULL;
-}
-
-/* Reads one response. `head` is true for a HEAD request: no body. */
-static int client_read(struct client *c, struct reply *r, bool head) {
-    const char *end, *cl;
-    size_t headLength, bodyLength = 0;
-    bool untilClose = false;
-    int rc;
-
-    memset(r, 0, sizeof(*r));
-    while (!(end = head_end(c))) {
-        if (client_fill(c) <= 0)
-            return -1;
-    }
-
-    headLength = (size_t)(end - c->buf) + 4;
-    if (headLength >= sizeof(r->head)
-        || sscanf(c->buf, "HTTP/1.%*d %d", &r->status) != 1)
-        return -1;
-    memcpy(r->head, c->buf, headLength);
-    r->head[headLength] = '\0';
-
-    cl = find_header(strstr(r->head, "\r\n") + 2, "Content-Length");
-    if (head || r->status == 204 || r->status == 304)
-        bodyLength = 0;
-    else if (cl)
-        bodyLength = (size_t)strtoull(cl, NULL, 10);
-    else
-        untilClose = true;
-
-    for (;;) {
-        if (!untilClose && c->len - headLength >= bodyLength)
-            break;
-        rc = client_fill(c);
-        if (rc < 0)
-            return -1;
-        if (rc == 0) {
-            if (!untilClose)
-                return -1;
-            bodyLength = c->len - headLength;
-            break;
-        }
-    }
-
-    if (bodyLength >= sizeof(r->body))
-        return -1;
-    memcpy(r->body, c->buf + headLength, bodyLength);
-    r->body[bodyLength] = '\0';
-    r->bodyLength = bodyLength;
-
-    /* Keep what follows, for the next response on this connection. */
-    memmove(
-        c->buf,
-        c->buf + headLength + bodyLength,
-        c->len - headLength - bodyLength
-    );
-    c->len -= headLength + bodyLength;
-    return 0;
-}
-
-static const char *reply_header(const struct reply *r, const char *name) {
-    const char *first = strstr(r->head, "\r\n");
-    return first ? find_header(first + 2, name) : NULL;
-}
-
-/* One request on a new connection. */
-static int fetch(int port, const char *request, struct reply *r) {
-    struct client c;
-    int rc;
-
-    if (client_open(&c, port))
-        return -1;
-    rc = client_send(&c, request);
-    if (!rc)
-        rc = client_read(&c, r, strncmp(request, "HEAD ", 5) == 0);
-    client_close(&c);
-    return rc;
-}
-
-static void sleep_ms(long ms) {
-    pf_thrd_sleep(
-        &(struct timespec) { ms / 1000, (ms % 1000) * 1000000 }, NULL
-    );
-}
-
-static void consume(struct client *c, size_t n) {
-    memmove(c->buf, c->buf + n, c->len - n);
-    c->len -= n;
-}
-
-/* Reads one CRLF-terminated line, without the CRLF. */
-static int read_line(struct client *c, char *line, size_t size) {
-    for (;;) {
-        for (size_t i = 0; i + 1 < c->len; i++) {
-            if (c->buf[i] == '\r' && c->buf[i + 1] == '\n') {
-                if (i >= size)
-                    return -1;
-                memcpy(line, c->buf, i);
-                line[i] = '\0';
-                consume(c, i + 2);
-                return 0;
-            }
-        }
-        if (client_fill(c) <= 0)
-            return -1;
-    }
-}
-
-/* Reads a chunked response, of any length, into `body`. Returns -1 if
-   the connection ends before the last chunk. */
-static int read_chunked(struct client *c, struct reply *r, pstring_t *body) {
-    const char *end, *te;
-    char line[64];
-    size_t headLength;
-
-    memset(r, 0, sizeof(*r));
-    while (!(end = head_end(c))) {
-        if (client_fill(c) <= 0)
-            return -1;
-    }
-    headLength = (size_t)(end - c->buf) + 4;
-    if (headLength >= sizeof(r->head)
-        || sscanf(c->buf, "HTTP/1.%*d %d", &r->status) != 1)
-        return -1;
-    memcpy(r->head, c->buf, headLength);
-    r->head[headLength] = '\0';
-    consume(c, headLength);
-
-    te = reply_header(r, "Transfer-Encoding");
-    if (!te || strcmp(te, "chunked") != 0)
-        return -1;
-
-    for (;;) {
-        size_t size;
-
-        if (read_line(c, line, sizeof(line)))
-            return -1;
-        size = (size_t)strtoull(line, NULL, 16);
-        if (size == 0)
-            return read_line(c, line, sizeof(line)); /* No trailers */
-
-        while (size) {
-            size_t take;
-
-            if (!c->len && client_fill(c) <= 0)
-                return -1;
-            take = c->len < size ? c->len : size;
-            if (pstrcatb(body, c->buf, take))
-                return -1;
-            consume(c, take);
-            size -= take;
-        }
-        if (read_line(c, line, sizeof(line)) || line[0])
-            return -1;
-    }
-}
 
 /* ------------------------------------------------------------------------ */
 /* Server                                                                   */
@@ -496,7 +238,7 @@ static int init_app(pstrhttp_node_t *root, void *user) {
 
 static void base_options(struct pstrhttp_opt *opt) {
     memset(opt, 0, sizeof(*opt));
-    opt->backend = PSTRHTTP_BACKEND_MICROHTTPD;
+    opt->backend = backend;
     opt->address = "127.0.0.1";
     opt->init = init_app;
 }
@@ -559,10 +301,12 @@ static int test_get(int seed, int i) {
     PF_ASSERT_ALWAYS_EQ(r.status, 200);
     PF_ASSERT_ALWAYS_STR_EQ(r.body, "127.0.0.1|a b|yes|plain");
 
-    PF_ASSERT_ALWAYS_EQ(
-        fetch(port, "GET /native HTTP/1.1\r\nHost: x\r\n\r\n", &r), 0
-    );
-    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    if (backend == PSTRHTTP_BACKEND_MICROHTTPD) {
+        PF_ASSERT_ALWAYS_EQ(
+            fetch(port, "GET /native HTTP/1.1\r\nHost: x\r\n\r\n", &r), 0
+        );
+        PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    }
 
     pstrhttp_close(srv);
     return PF_TEST_PASS;
@@ -1399,11 +1143,12 @@ static int test_user_socket(int seed, int i) {
 
 static int test_options(int seed, int i) {
     struct pstrhttp_opt opt;
+    bool tls = false;
     (void)seed, (void)i;
     SKIP_UNLESS_BUILT();
 
 #ifdef PSTRHTTP_HAS_MICROHTTPD
-    {
+    if (backend == PSTRHTTP_BACKEND_MICROHTTPD) {
         struct pstrhttp_microhttpd_opt mopt = {
             .backend = PSTRHTTP_BACKEND_MICROHTTPD,
             .flags = MHD_USE_THREAD_PER_CONNECTION,
@@ -1414,18 +1159,16 @@ static int test_options(int seed, int i) {
         errno = 0;
         PF_ASSERT_ALWAYS_NULL(pstrhttp_open(&opt));
         PF_ASSERT_ALWAYS_EQ(errno, EINVAL);
+        tls = MHD_is_feature_supported(MHD_FEATURE_TLS) == MHD_YES;
     }
+#endif
 
     base_options(&opt);
     opt.tls.certFile = "/nonexistent/cert.pem";
     opt.tls.keyFile = "/nonexistent/key.pem";
     errno = 0;
     PF_ASSERT_ALWAYS_NULL(pstrhttp_open(&opt));
-    if (MHD_is_feature_supported(MHD_FEATURE_TLS) == MHD_YES)
-        PF_ASSERT_ALWAYS_EQ(errno, ENOENT);
-    else
-        PF_ASSERT_ALWAYS_EQ(errno, ENOTSUP);
-#endif
+    PF_ASSERT_ALWAYS_EQ(errno, tls ? ENOENT : ENOTSUP);
 
     base_options(&opt);
     opt.port = 70000;
@@ -1619,7 +1362,7 @@ static int test_ws(int seed, int i) {
         sleep_ms(10);
     PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&ws_closed_code), 1000);
 
-    /* A handshake with a body is refused (and libmicrohttpd closes). */
+    /* A handshake with a body is refused (libmicrohttpd closes). */
     PF_ASSERT_ALWAYS_EQ(
         fetch(
             port,
@@ -1684,26 +1427,49 @@ static int test_ws_stop(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+/* Every test, once per backend. */
+#define TESTS(X)           \
+    X(get)                 \
+    X(errors)              \
+    X(bodies)              \
+    X(multipart)           \
+    X(file)                \
+    X(keep_alive_and_head) \
+    X(suspend)             \
+    X(stop_graceful)       \
+    X(stop_cancels_parked) \
+    X(run_stop)            \
+    X(stop_timeout)        \
+    X(stream)              \
+    X(stream_big)          \
+    X(stream_disconnect)   \
+    X(stream_stop)         \
+    X(workers)             \
+    X(user_socket)         \
+    X(options)             \
+    X(ws)                  \
+    X(ws_stop)
+
+#define RUN_MICROHTTPD(name)                        \
+    static int microhttpd_##name(int seed, int i) { \
+        backend = PSTRHTTP_BACKEND_MICROHTTPD;      \
+        return test_##name(seed, i);                \
+    }
+#define RUN_HTTP1(name)                        \
+    static int http1_##name(int seed, int i) { \
+        backend = PSTRHTTP_BACKEND_HTTP1;      \
+        return test_##name(seed, i);           \
+    }
+TESTS(RUN_MICROHTTPD)
+TESTS(RUN_HTTP1)
+
+#define LIST_MICROHTTPD(name) { microhttpd_##name, #name },
+#define LIST_HTTP1(name) { http1_##name, #name },
+
 const pf_test_t microhttpd_tests[] = {
-    { test_get, "get" },
-    { test_errors, "errors" },
-    { test_bodies, "bodies" },
-    { test_multipart, "multipart" },
-    { test_file, "file" },
-    { test_keep_alive_and_head, "keep_alive_and_head" },
-    { test_suspend, "suspend" },
-    { test_stop_graceful, "stop_graceful" },
-    { test_stop_cancels_parked, "stop_cancels_parked" },
-    { test_run_stop, "run_stop" },
-    { test_stop_timeout, "stop_timeout" },
-    { test_stream, "stream" },
-    { test_stream_big, "stream_big" },
-    { test_stream_disconnect, "stream_disconnect" },
-    { test_stream_stop, "stream_stop" },
-    { test_workers, "workers" },
-    { test_user_socket, "user_socket" },
-    { test_options, "options" },
-    { test_ws, "ws" },
-    { test_ws_stop, "ws_stop" },
-    { 0 },
+    TESTS(LIST_MICROHTTPD) { 0 },
+};
+
+const pf_test_t http1_tests[] = {
+    TESTS(LIST_HTTP1) { 0 },
 };

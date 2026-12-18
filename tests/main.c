@@ -25,8 +25,10 @@ static const pf_suite_t suites[] = {
     { "ws", 1, ws_tests },
     { "worker", 1, worker_tests },
     { "microhttpd", 1, microhttpd_tests },
+    { "http1", 1, http1_tests },
 #ifdef PSTRHTTP_HAS_HTTP1
     { "h1", 1, h1_tests },
+    { "http1-only", 1, http1_only_tests },
 #endif
 #ifdef PSTRHTTP_TEST_JSON
     { "json", 1, json_tests },

@@ -30,6 +30,8 @@ extern const pf_test_t security_tests[];
 extern const pf_test_t wsframe_tests[];
 extern const pf_test_t ws_tests[];
 extern const pf_test_t h1_tests[];
+extern const pf_test_t http1_tests[];
+extern const pf_test_t http1_only_tests[];
 
 /* Helpers (helpers.c) */
 

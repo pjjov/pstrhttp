@@ -10,17 +10,17 @@ if serde_dep.found()
     unit_args += '-DPSTRHTTP_TEST_JSON'
 endif
 if http1_enabled
-    unit_sources += 'h1.c'
+    unit_sources += ['h1.c', 'http1.c']
 endif
 
 tests = executable(
     'pstrhttp-tests',
     unit_sources,
     'main.c',
+    'client.c',
     'file.c',
     'helpers.c',
     'lifecycle.c',
-    'microhttpd.c',
     'multipart.c',
     'path.c',
     'pipeline.c',
@@ -28,6 +28,7 @@ tests = executable(
     'response.c',
     'router.c',
     'security.c',
+    'server.c',
     'static.c',
     'stream.c',
     'tree.c',
