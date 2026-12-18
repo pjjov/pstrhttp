@@ -870,7 +870,8 @@ static int test_send_limits(int seed, int i) {
             sent++;
     }
     PF_ASSERT_ALWAYS_EQ(rc, EAGAIN);
-    PF_ASSERT_ALWAYS(sent >= 16);
+    /* 1 MiB with the frame headers, if nothing was taken out yet. */
+    PF_ASSERT_ALWAYS(sent >= 15);
 
     /* Everything queued arrives, in order. */
     for (int k = 0; k < sent; k++) {
