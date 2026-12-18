@@ -35,7 +35,7 @@ if fastcgi_dep.found()
 endif
 
 if http1_enabled
-    src += files('backend/http1.c')
+    src += files('backend/http1.c', 'h1.c')
 endif
 
 lib_deps = core_deps + backend_deps

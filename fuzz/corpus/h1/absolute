@@ -1,0 +1,5 @@
+POST http://a:80?q HTTP/1.1
+Host: b
+Transfer-Encoding: chunked
+Upgrade: websocket
+

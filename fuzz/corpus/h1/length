@@ -1,0 +1,6 @@
+GET /a?b=c HTTP/1.1
+Host: example.com
+Connection: keep-alive, x
+Expect: 100-continue
+Content-Length: 12
+

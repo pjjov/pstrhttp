@@ -9,6 +9,9 @@ if serde_dep.found()
     unit_sources += 'json.c'
     unit_args += '-DPSTRHTTP_TEST_JSON'
 endif
+if http1_enabled
+    unit_sources += 'h1.c'
+endif
 
 tests = executable(
     'pstrhttp-tests',
