@@ -647,9 +647,21 @@ static void responded(struct pstrhttp__conn *c) {
     if (ctx)
         pstrhttp__exchange_done(ctx);
 
-    if (c->keepAlive)
+    if (c->keepAlive) {
         c->state = c->bodyDone ? PSTRHTTP__CONN_HEAD : PSTRHTTP__CONN_DRAIN;
-    else if (!c->bodyDone || pstrhttp__left(&c->in))
+        return;
+    }
+
+    /* The rest of the body may be here already: then nothing is unread. */
+    c->state = PSTRHTTP__CONN_DRAIN;
+    while (!c->bodyDone && pstrhttp__left(&c->in)) {
+        const char *data;
+        size_t n;
+
+        if (wire(c)->body(c, &data, &n))
+            break;
+    }
+    if (!c->bodyDone || pstrhttp__left(&c->in))
         linger(c);
     else
         pstrhttp__conn_close(c);
