@@ -1,8 +1,0 @@
-[wrap-file]
-directory = pstring-2.0.0
-source_url = https://github.com/pjjov/pstring/archive/refs/tags/v2.0.0.tar.gz
-source_filename = pstring-v2.0.0.tar.gz
-source_hash = 11226d9e045930d3125337ee8c1ae604fdc9d48405ba929941a01e5821c09215
-
-[provide]
-dependency_names = pstring, pstring-serde
