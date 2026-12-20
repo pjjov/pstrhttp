@@ -13,5 +13,7 @@ option('tests', type: 'boolean', value: true,
     description: 'Build the test suite')
 option('fuzz', type: 'boolean', value: false,
     description: 'Build libFuzzer targets (clang only, see fuzz/)')
+option('examples', type: 'boolean', value: true,
+    description: 'Build the example programs and run them with the tests')
 option('benchmarks', type: 'boolean', value: false,
     description: 'Build the benchmark (run with meson test --benchmark)')
