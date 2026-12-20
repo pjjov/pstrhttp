@@ -73,6 +73,7 @@ tests/gateway.{c,h}             HTTP -> FastCGI gateway, so the FastCGI backend
 tests/<area>.c                  unit tests, linked against private symbols
 tests/headers.{c,cpp}           public headers compile as C and C++
 fuzz/<parser>.c, fuzz/corpus/   libFuzzer targets and seed inputs
+bench/bench.c                   throughput of the backends and of dispatch
 subprojects/*.wrap              pinned dependency versions
 ```
 
@@ -97,6 +98,14 @@ Fuzz targets compile the parser they test directly (coverage only where
 it matters) and check a property besides not crashing: the multipart one
 parses each input whole and in chunks and compares the events. Run a
 target after changing its parser; add crashing inputs to the corpus.
+
+Benchmark performance changes in a release build (`--buildtype=release
+-Dbenchmarks=true`, then `./build/bench/pstrhttp-bench --help`), several
+runs of each side: `hello` over loopback varies by about 5%. `dispatch`
+shows contention that sockets hide.
+
+`--wrap-mode=forcefallback` may leave an untracked
+`subprojects/xxhash.wrap`; don't commit it.
 
 Backends and JSON are meson features (`-Dmicrohttpd=enabled`, `-Dfastcgi=disabled`,
 `-Dhttp1=disabled`, `-Djson=`). Backend options structs
