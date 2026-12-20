@@ -121,7 +121,10 @@ enum pstrhttp_phase {
 
 /** HTTP backend implementations. */
 enum pstrhttp_backend {
-    PSTRHTTP_BACKEND_AUTO = 0,   /** Best one available in this build */
+    /** The built-in HTTP/1.1 server, or libmicrohttpd if TLS is enabled
+        (see `struct pstrhttp_tls`) or the former wasn't built. Never
+        FastCGI. */
+    PSTRHTTP_BACKEND_AUTO = 0,
     PSTRHTTP_BACKEND_MICROHTTPD, /** libmicrohttpd, `pstring/http/microhttpd.h` */
     PSTRHTTP_BACKEND_FASTCGI,    /** FastCGI, `pstring/http/fastcgi.h` */
     PSTRHTTP_BACKEND_HTTP1,      /** Built-in HTTP/1.1 server, without TLS */
@@ -225,9 +228,11 @@ struct pstrhttp_limits {
                                   dropped after all of it (60 s) */
 };
 
-/** TLS settings. TLS is enabled when `certFile` is set. The built-in
-    servers have none (ENOTSUP): use another backend, or a reverse
-    proxy with `PSTRHTTP_OPT_TRUST_PROXY`. */
+/** TLS settings. TLS is enabled when `certFile` is set. Only
+    libmicrohttpd has it, which `PSTRHTTP_BACKEND_AUTO` then selects; with
+    another backend, or without libmicrohttpd, `pstrhttp_open` fails with
+    ENOTSUP. The alternative is a reverse proxy, with
+    `PSTRHTTP_OPT_TRUST_PROXY`. */
 struct pstrhttp_tls {
     const char *certFile;    /** PEM certificate chain */
     const char *keyFile;     /** PEM private key */

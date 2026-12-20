@@ -21,24 +21,33 @@
 /* Backends                                                                 */
 /* ------------------------------------------------------------------------ */
 
-/* Order of preference for PSTRHTTP_BACKEND_AUTO. FastCGI is never chosen
-   automatically: it only works behind a web server. */
+/* Order of preference for PSTRHTTP_BACKEND_AUTO: the built-in server is
+   faster and notices clients that leave while suspended. FastCGI is never
+   chosen automatically: it only works behind a web server. */
 static const struct pstrhttp__backend *const auto_order[] = {
-#ifdef PSTRHTTP_HAS_MICROHTTPD
-    &pstrhttp__backend_microhttpd,
-#endif
 #ifdef PSTRHTTP_HAS_HTTP1
     &pstrhttp__backend_http1,
 #endif
+#ifdef PSTRHTTP_HAS_MICROHTTPD
+    &pstrhttp__backend_microhttpd,
+#endif
     NULL,
 };
+
+/* The first one that can do TLS, if it is wanted. Only the options count,
+   not the tree, so the choice is easy to foresee. */
+static const struct pstrhttp__backend *auto_backend(bool tls) {
+    const struct pstrhttp__backend *const *b = auto_order;
+
+    while (*b && tls && !((*b)->caps & PSTRHTTP__CAP_TLS))
+        b++;
+    return *b;
+}
 
 const struct pstrhttp__backend *pstrhttp__backend_find(
     enum pstrhttp_backend id
 ) {
     switch (id) {
-    case PSTRHTTP_BACKEND_AUTO:
-        return auto_order[0];
 #ifdef PSTRHTTP_HAS_MICROHTTPD
     case PSTRHTTP_BACKEND_MICROHTTPD:
         return &pstrhttp__backend_microhttpd;
@@ -57,8 +66,7 @@ const struct pstrhttp__backend *pstrhttp__backend_find(
 }
 
 PSTR_API int pstrhttp_has_backend(enum pstrhttp_backend backend) {
-    return backend != PSTRHTTP_BACKEND_AUTO
-        && pstrhttp__backend_find(backend) != NULL;
+    return pstrhttp__backend_find(backend) != NULL;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -127,7 +135,9 @@ static const struct pstrhttp__backend *select_backend(
         id = wanted;
     }
 
-    backend = pstrhttp__backend_find(id);
+    backend = id == PSTRHTTP_BACKEND_AUTO
+        ? auto_backend(opt->tls.certFile != NULL)
+        : pstrhttp__backend_find(id);
     if (!backend) {
         *error = ENOTSUP;
         return NULL;

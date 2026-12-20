@@ -127,6 +127,41 @@ static int test_backend_options_mismatch(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+/* AUTO: the built-in server, unless TLS is wanted. */
+static int test_auto(int seed, int i) {
+    struct pstrhttp_opt opt = { .address = "127.0.0.1", .init = init_ok };
+    int calls = 0;
+    pstrhttp_t *srv;
+    (void)seed, (void)i;
+
+    if (any_backend() != PSTRHTTP_BACKEND_AUTO)
+        return pf_test_skip("not built");
+
+    opt.user = &calls;
+    srv = pstrhttp_open(&opt);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+    PF_ASSERT_ALWAYS_EQ(
+        (int)srv->backend->id,
+        pstrhttp_has_backend(PSTRHTTP_BACKEND_HTTP1)
+            ? (int)PSTRHTTP_BACKEND_HTTP1
+            : (int)PSTRHTTP_BACKEND_MICROHTTPD
+    );
+    pstrhttp_close(srv);
+
+    /* Refused before the tree is built, or by libmicrohttpd, which looks
+       for the certificate. */
+    calls = 0;
+    opt.tls.certFile = "/nonexistent/cert.pem";
+    opt.tls.keyFile = "/nonexistent/key.pem";
+    errno = 0;
+    PF_ASSERT_ALWAYS_NULL(pstrhttp_open(&opt));
+    PF_ASSERT_ALWAYS(errno == ENOTSUP || errno == ENOENT);
+    PF_ASSERT_ALWAYS_EQ(
+        calls, pstrhttp_has_backend(PSTRHTTP_BACKEND_MICROHTTPD)
+    );
+    return PF_TEST_PASS;
+}
+
 static int test_init_error(int seed, int i) {
     struct pstrhttp_opt opt = { .backend = any_backend(), .init = init_eperm };
     (void)seed, (void)i;
@@ -167,6 +202,7 @@ const pf_test_t lifecycle_tests[] = {
     { test_has_backend, "has_backend" },
     { test_missing_backend, "missing_backend" },
     { test_backend_options_mismatch, "backend_options_mismatch" },
+    { test_auto, "auto" },
     { test_init_error, "init_error" },
     { test_init_called_once, "init_called_once" },
     { 0 },

@@ -107,7 +107,8 @@ extern const struct pstrhttp__backend pstrhttp__backend_microhttpd;
 extern const struct pstrhttp__backend pstrhttp__backend_fastcgi;
 extern const struct pstrhttp__backend pstrhttp__backend_http1;
 
-/** Returns the backend for `id`, resolving AUTO, or NULL if not built. */
+/** Returns the backend for `id`, or NULL if not built or AUTO, which
+    depends on the options. */
 const struct pstrhttp__backend *pstrhttp__backend_find(
     enum pstrhttp_backend id
 );

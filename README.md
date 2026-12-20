@@ -77,8 +77,8 @@ int main(void) {
 | WebSockets | yes | yes | no | no |
 | Notices clients that leave while suspended | yes | no | yes | - |
 
-`PSTRHTTP_BACKEND_AUTO` picks libmicrohttpd if it was built, otherwise the
-built-in server. Set `opt.backend` to choose.
+By default the built-in server is used, or libmicrohttpd if `opt.tls` is
+set. Set `opt.backend` to choose.
 
 ## Building
 
