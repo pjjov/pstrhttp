@@ -1,8 +1,0 @@
-[wrap-file]
-directory = libiter-3.0.0
-source_url = https://github.com/pjjov/libiter/archive/refs/tags/v3.0.0.tar.gz
-source_filename = libiter-v3.0.0.tar.gz
-source_hash = cd262dacfa30f994137c7fa03c49926fb561ad40f6b6fcb4c10c7e929e5c4e5a
-
-[provide]
-dependency_names = libiter
