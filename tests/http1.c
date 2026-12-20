@@ -70,7 +70,7 @@ static int host(pstrhttp_ctx_t *ctx) {
 }
 
 static int bye(pstrhttp_ctx_t *ctx) {
-    pstrhttp_set_header(ctx, "Connection", "close");
+    pstrhttp_set_header(ctx, "Connection", "x-option, Close");
     return pstrhttp_send(ctx, 200, NULL, "bye", 3);
 }
 

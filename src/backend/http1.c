@@ -147,6 +147,18 @@ static bool is_header(const pstrhttp__header *h, const char *name) {
     return pstrhttp__casecmp(&h->name, name, strlen(name));
 }
 
+/* True if a `Connection` field has the option `close`. */
+static bool has_close(const pstring_t *value) {
+    const char *p = pstrbuf(value), *end = p + pstrlen(value);
+    pstring_t option;
+
+    while (pstrhttp__next_item(&p, end, &option)) {
+        if (pstrhttp__casecmp(&option, "close", 5))
+            return true;
+    }
+    return false;
+}
+
 static bool h1_response(struct pstrhttp__conn *c) {
     pstrhttp_ctx_t *ctx = c->ctx;
     int status = ctx->status, minor = c->u.h1.minor;
@@ -161,7 +173,7 @@ static bool h1_response(struct pstrhttp__conn *c) {
 
     VECFOREACH(ctx->resHeaders, h) {
         if (is_header(h, "Connection"))
-            closes |= pstrhttp__casecmp(&h->value, "close", 5);
+            closes |= has_close(&h->value);
         else if (is_header(h, "Date"))
             date = true;
     }
