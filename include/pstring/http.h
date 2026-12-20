@@ -167,7 +167,7 @@ typedef int(pstrhttp_fn)(pstrhttp_ctx_t *ctx);
 */
 typedef int(pstrhttp_init_fn)(pstrhttp_node_t *node, void *user);
 
-/** Destructor for values attached with `pstrhttp_set`. */
+/** Destructor for values given to `pstrhttp_set` and `pstrhttp_defer`. */
 typedef void(pstrhttp_free_fn)(void *value);
 
 /** Log sink. Called from any thread. */
@@ -483,6 +483,29 @@ PSTR_API void *pstrhttp_get(pstrhttp_ctx_t *ctx, const pstrhttp_key_t *key);
 /** Sets a per-request value, such as the user found by a guard. */
 PSTR_API int pstrhttp_ctx_set(
     pstrhttp_ctx_t *ctx, const pstrhttp_key_t *key, void *value
+);
+
+/** Calls `fn(value)` when the exchange ends, whatever way it ends: the
+    response was sent (or handed to the backend's library), the client left
+    in the middle of the body, or shutdown cancelled it. Hooks don't run in
+    the last two cases, so this is the place to close files, remove
+    temporary ones and release locks.
+
+    Callable from hooks, handlers and body callbacks, any number of times;
+    the last value added is released first. Values in the arena and those of
+    `pstrhttp_get` are still valid then, and if `value` refers to `ctx`,
+    `pstrhttp_aborted` tells whether the exchange was cut short. A response
+    can't be changed anymore.
+
+    `fn` runs on the thread that ends the exchange: an I/O thread, which it
+    must not block, or the caller of `pstrhttp_stream_end` or (after a
+    cancellation) `pstrhttp_resume`. A WebSocket handshake ends after the
+    `open` callback. If this call fails, `fn` is called right away, so
+    ownership always passes to the server.
+    Errors: EINVAL, ENOMEM.
+*/
+PSTR_API int pstrhttp_defer(
+    pstrhttp_ctx_t *ctx, pstrhttp_free_fn *fn, void *value
 );
 
 /* ------------------------------------------------------------------------ */

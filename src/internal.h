@@ -158,6 +158,13 @@ enum pstrhttp__state {
     PSTRHTTP__STOPPED,
 };
 
+/** A call for the end of an exchange, in its arena. */
+struct pstrhttp__deferred {
+    pstrhttp_free_fn *fn;
+    void *value;
+    struct pstrhttp__deferred *next;
+};
+
 /** A shard of the context pool. */
 union pstrhttp__pool {
     struct {
@@ -320,6 +327,9 @@ struct pstrhttp_ctx_t {
 
     /** Per-request values (`free` unused), NULL until first set. */
     vec(pstrhttp__value) values;
+
+    /** From `pstrhttp_defer`, the last one first. */
+    struct pstrhttp__deferred *deferred;
 
     /* Failure, from `pstrhttp_throw` or an errno result. */
     bool failed;

@@ -88,12 +88,21 @@ static pstrhttp_ctx_t *ctx_get(pstrhttp_t *srv) {
     return ctx;
 }
 
+/* Every exchange ends here, so this is where deferred calls run. */
 static void ctx_put(pstrhttp_ctx_t *ctx) {
     pstrhttp_t *srv = ctx->srv;
     union pstrhttp__pool *pool = pool_shard(srv);
 
+    /* First, as Windows can't remove files that are open. */
     if (ctx->resFd >= 0)
         pf_close(ctx->resFd);
+
+    /* Unlinked before the call, which may defer more. */
+    while (ctx->deferred) {
+        struct pstrhttp__deferred *d = ctx->deferred;
+        ctx->deferred = d->next;
+        d->fn(d->value);
+    }
 
     /* Arena strings: these only forget their buffers. */
     pstrfree(&ctx->body);
@@ -478,6 +487,28 @@ PSTR_API int pstrhttp_ctx_set(
     }
 
     return vecpush(ctx->values, &entry, 1) ? ENOMEM : 0;
+}
+
+PSTR_API int pstrhttp_defer(
+    pstrhttp_ctx_t *ctx, pstrhttp_free_fn *fn, void *value
+) {
+    struct pstrhttp__deferred *d;
+
+    if (!fn)
+        return EINVAL;
+
+    /* Ownership passes to the server even when the call fails. */
+    d = ctx ? allocate(pstrhttp__ctx_arena(ctx), sizeof(*d)) : NULL;
+    if (!d) {
+        fn(value);
+        return ctx ? ENOMEM : EINVAL;
+    }
+
+    d->fn = fn;
+    d->value = value;
+    d->next = ctx->deferred;
+    ctx->deferred = d;
+    return 0;
 }
 
 /* ------------------------------------------------------------------------ */

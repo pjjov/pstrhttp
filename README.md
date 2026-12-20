@@ -59,7 +59,8 @@ int main(void) {
 - **Responses:** files with ranges and conditional requests, directory
   trees, streams with back-pressure, Server-Sent Events.
 - **Asynchronous work:** any step can suspend its exchange and have another
-  thread resume it. A worker pool runs handlers that block.
+  thread resume it. A worker pool runs handlers that block. Cleanup can be
+  deferred to the end of an exchange, also when the client leaves early.
 - **WebSockets:** RFC 6455, with limits, keep-alive and a clean close.
 - **Security:** CORS, security headers, rate limits, bearer tokens,
   trusted proxies, and parsers that are strict and fuzzed.

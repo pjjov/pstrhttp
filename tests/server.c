@@ -211,6 +211,36 @@ static const struct pstrhttp_ws_vt ws_vt = {
     .close = ws_on_close,
 };
 
+/* Counts exchanges that ended, normally or not, with a body or suspended. */
+static PF_ATOMIC(int) ended_ok;
+static PF_ATOMIC(int) ended_aborted;
+static PF_ATOMIC(int) body_started;
+
+static void on_ended(void *value) {
+    if (pstrhttp_aborted(value))
+        PF_ATOMIC_FETCH_ADD(&ended_aborted, 1);
+    else
+        PF_ATOMIC_FETCH_ADD(&ended_ok, 1);
+}
+
+static int deferring_body(pstrhttp_ctx_t *ctx, const char *data, size_t n) {
+    (void)data;
+    if (!n || PF_ATOMIC_EXCHANGE(&body_started, 1))
+        return 0;
+    return pstrhttp_defer(ctx, on_ended, ctx);
+}
+
+static int deferring_slow(pstrhttp_ctx_t *ctx) {
+    int rc = pstrhttp_defer(ctx, on_ended, ctx);
+    return rc ? -rc : slow(ctx);
+}
+
+static bool wait_count(PF_ATOMIC(int) * counter, int want) {
+    for (int i = 0; i < 5000 && PF_ATOMIC_LOAD(counter) < want; i++)
+        sleep_ms(1);
+    return PF_ATOMIC_LOAD(counter) == want;
+}
+
 static int init_app(pstrhttp_node_t *root, void *user) {
     pstrhttp_node_t *small, *held;
     (void)user;
@@ -224,6 +254,12 @@ static int init_app(pstrhttp_node_t *root, void *user) {
     pstrhttp_route(root, PSTRHTTP_GET, "/native", native);
     pstrhttp_route(root, PSTRHTTP_GET, "/file", serve_file);
     pstrhttp_route(root, PSTRHTTP_GET, "/stream", streamed);
+    pstrhttp_route(root, PSTRHTTP_GET, "/defer", deferring_slow);
+    pstrhttp_body_stream(
+        pstrhttp_route(root, PSTRHTTP_POST, "/defer", hello),
+        deferring_body,
+        1 << 16
+    );
     pstrhttp_body_multipart(
         pstrhttp_route(root, PSTRHTTP_POST, "/upload", uploaded),
         upload_part,
@@ -984,6 +1020,58 @@ static int test_stream_disconnect(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+/* Deferred calls run however the exchange ends. */
+static int test_defer(int seed, int i) {
+    static const char head
+        [] = "POST /defer HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\n";
+    pstrhttp_ctx_t *ctx;
+    struct client c;
+    struct reply r;
+    pstrhttp_t *srv;
+    int port;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    srv = start_app(&port);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+
+    /* A whole body. */
+    PF_ASSERT_ALWAYS_EQ(client_open(&c, port), 0);
+    PF_ASSERT_ALWAYS_EQ(client_send(&c, head), 0);
+    PF_ASSERT_ALWAYS_EQ(client_send(&c, "0123456789"), 0);
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS(wait_count(&ended_ok, 1));
+
+    /* The client leaves halfway: no hook or handler runs anymore. */
+    PF_ATOMIC_STORE(&body_started, 0);
+    PF_ASSERT_ALWAYS_EQ(client_send(&c, head), 0);
+    PF_ASSERT_ALWAYS_EQ(client_send(&c, "01234"), 0);
+    PF_ASSERT_ALWAYS(wait_count(&body_started, 1));
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&ended_aborted), 0);
+    client_close(&c);
+    PF_ASSERT_ALWAYS(wait_count(&ended_aborted, 1));
+
+    /* Cancelled by shutdown while suspended: once it is resumed. */
+    PF_ASSERT_ALWAYS_EQ(client_open(&c, port), 0);
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(&c, "GET /defer HTTP/1.1\r\nHost: x\r\n\r\n"), 0
+    );
+    ctx = wait_parked();
+    PF_ASSERT_ALWAYS_NOT_NULL(ctx);
+    pstrhttp_stop(srv, 0);
+    for (int k = 0; k < 5000 && !pstrhttp_aborted(ctx); k++)
+        sleep_ms(1);
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&ended_aborted), 1);
+    pstrhttp_resume(ctx, PSTRHTTP_NEXT);
+    PF_ASSERT_ALWAYS(wait_count(&ended_aborted, 2));
+    PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&ended_ok), 1);
+
+    client_close(&c);
+    pstrhttp_close(srv);
+    return PF_TEST_PASS;
+}
+
 static int test_stream_stop(int seed, int i) {
     struct closer cl = { .timeoutMs = 0 };
     pstring_t body = { 0 };
@@ -1459,6 +1547,7 @@ static int test_ws_stop(int seed, int i) {
     X(stream)              \
     X(stream_big)          \
     X(stream_disconnect)   \
+    X(defer)               \
     X(stream_stop)         \
     X(workers)             \
     X(user_socket)         \

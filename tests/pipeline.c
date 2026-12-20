@@ -618,6 +618,122 @@ static int test_pool_reuse(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+/* Deferred calls log what they release. */
+struct deferred {
+    pstrhttp_ctx_t *ctx;
+    const char *name;
+};
+
+static char defer_log[256];
+
+static void defer_release(void *value) {
+    struct deferred *d = value; /* In the arena, still valid */
+    size_t used = strlen(defer_log);
+
+    snprintf(
+        defer_log + used,
+        sizeof(defer_log) - used,
+        "%s%s",
+        d->name,
+        pstrhttp_aborted(d->ctx) ? "! " : " "
+    );
+}
+
+/* Defers another one. */
+static void defer_nested(void *value) {
+    struct deferred *d = value;
+
+    defer_release(d);
+    d->name = "nested";
+    pstrhttp_defer(d->ctx, defer_release, d);
+}
+
+static int defer(pstrhttp_ctx_t *ctx, const char *name, pstrhttp_free_fn *fn) {
+    struct deferred *d = allocate(pstrhttp_arena(ctx), sizeof(*d));
+
+    if (!d)
+        return ENOMEM;
+    d->ctx = ctx;
+    d->name = name;
+    return pstrhttp_defer(ctx, fn, d);
+}
+
+static int defer_before(pstrhttp_ctx_t *ctx) {
+    return -defer(ctx, "before", defer_release);
+}
+
+/* Too early if anything was released yet. */
+static int defer_after(pstrhttp_ctx_t *ctx) {
+    return defer_log[0] ? -EINVAL : -defer(ctx, "after", defer_release);
+}
+
+static int defer_handler(pstrhttp_ctx_t *ctx) {
+    if (defer(ctx, "one", defer_release) || defer(ctx, "two", defer_nested))
+        return -ENOMEM;
+    return pstrhttp_query(ctx, "fail", 0)
+        ? pstrhttp_throw(ctx, 409, "failed")
+        : pstrhttp_send(ctx, 200, NULL, "ok", 2);
+}
+
+static int defer_stream(pstrhttp_ctx_t *ctx) {
+    pstrhttp_stream_t *s = pstrhttp_stream(ctx);
+
+    if (!s || defer(ctx, "stream", defer_release))
+        return -ENOMEM;
+    pstrhttp_stream_write(s, "data", 4);
+    pstrhttp_stream_end(s);
+    /* The response isn't sent yet. */
+    return defer_log[0] ? -EINVAL : PSTRHTTP_END;
+}
+
+static int defer_init(pstrhttp_node_t *root, void *user) {
+    (void)user;
+    pstrhttp_use(root, PSTRHTTP_PHASE_BEFORE, defer_before);
+    pstrhttp_use(root, PSTRHTTP_PHASE_AFTER, defer_after);
+    pstrhttp_route(root, PSTRHTTP_GET, "/", defer_handler);
+    pstrhttp_route(root, PSTRHTTP_GET, "/stream", defer_stream);
+    return 0;
+}
+
+static void set_flag(void *value) { *(int *)value = 1; }
+
+static int test_defer(int seed, int i) {
+    static const struct {
+        const char *url;
+        int status;
+        const char *log;
+    } cases[] = {
+        { "/", 200, "after two nested one before " },
+        { "/?fail=1", 409, "after two nested one before " },
+        { "/stream", 200, "after stream before " },
+        { "/none", 404, "after before " },
+    };
+    struct pstrhttp_response res;
+    int error = 0, flag = 0;
+    pstrhttp_t *srv = test_build(defer_init, NULL, NULL, &error);
+    (void)seed, (void)i;
+
+    PF_ASSERT_ALWAYS_EQ(error, 0);
+    for (size_t k = 0; k < 2 * sizeof(cases) / sizeof(*cases); k++) {
+        size_t at = k % (sizeof(cases) / sizeof(*cases));
+
+        defer_log[0] = '\0';
+        PF_ASSERT_ALWAYS_EQ(
+            test_request(srv, "GET", cases[at].url, NULL, &res), 0
+        );
+        PF_ASSERT_ALWAYS_EQ(res.status, cases[at].status);
+        PF_ASSERT_ALWAYS_STR_EQ(defer_log, cases[at].log);
+        pstrhttp_response_free(&res);
+    }
+    test_free(srv);
+
+    /* A value is released even if it can't be deferred. */
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_defer(NULL, set_flag, &flag), EINVAL);
+    PF_ASSERT_ALWAYS_EQ(flag, 1);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_defer(NULL, NULL, &flag), EINVAL);
+    return PF_TEST_PASS;
+}
+
 static int test_dispatch_args(int seed, int i) {
     struct setup s = { 0 };
     struct pstrhttp_request req = { 0 };
@@ -649,6 +765,7 @@ const pf_test_t pipeline_tests[] = {
     { test_body_stream, "body_stream" },
     { test_suspend, "suspend" },
     { test_pool_reuse, "pool_reuse" },
+    { test_defer, "defer" },
     { test_dispatch_args, "dispatch_args" },
     { 0 },
 };
