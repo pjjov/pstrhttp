@@ -71,3 +71,27 @@ if add_languages('cpp', required: false, native: false)
         ),
     )
 endif
+
+# The exported symbols are the ones the installed headers declare.
+# Sanitizers add some of their own.
+sanitize = '@0@'.format(get_option('b_sanitize'))
+python = import('python').find_installation(required: false)
+nm = find_program('nm', required: false)
+if (
+    host_machine.system() == 'linux'
+    and get_option('default_library') != 'static'
+    and python.found()
+    and nm.found()
+    and sanitize in ['none', '', '[]']
+)
+    test(
+        'symbols',
+        python,
+        args: [
+            files('symbols.py'),
+            nm,
+            get_option('default_library') == 'both' ? lib.get_shared_lib() : lib,
+            public_headers,
+        ],
+    )
+endif

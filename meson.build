@@ -88,6 +88,7 @@ if serde_dep.found()
     extra_headers += 'include/pstring/http/json.h'
 endif
 install_headers(extra_headers, subdir: 'pstring/http')
+public_headers = files(['include/pstring/http.h'] + extra_headers)
 
 # Dependencies from wraps don't install .pc files, and requiring one that
 # doesn't exist would make pkg-config fail.

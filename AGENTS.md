@@ -73,9 +73,11 @@ tests/gateway.{c,h}             HTTP -> FastCGI gateway, so the FastCGI backend
 tests/<area>.c                  unit tests, linked against private symbols
 tests/headers.{c,cpp}           public headers compile as C and C++
 fuzz/<parser>.c, fuzz/corpus/   libFuzzer targets and seed inputs
+tests/symbols.py                exported symbols == declarations in the headers
 examples/                       programs on the public API only; smoke.py runs
                                 each one, sends requests and stops it
 bench/bench.c                   throughput of the backends and of dispatch
+tools/check-install.sh          installs a build, compiles against it
 subprojects/*.wrap              pinned dependency versions
 ```
 
