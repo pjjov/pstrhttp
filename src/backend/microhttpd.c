@@ -78,22 +78,10 @@
 #include <stdio.h>
 #include <string.h>
 
-/** Default inactivity timeout of a connection, in seconds. */
-#define DEFAULT_TIMEOUT 60
-
 /** Connection memory (request line, headers, buffers) on top of
     `maxHeaders`, and the minimum, which is libmicrohttpd's default. */
 #define MEMORY_EXTRA ((size_t)16 << 10)
 #define MEMORY_MIN ((size_t)32 << 10)
-#define DEFAULT_MAX_HEADERS ((size_t)16 << 10)
-
-/** Body bytes read and dropped after a failure before the connection is
-    closed instead. */
-#define DISCARD_MAX ((size_t)64 << 10)
-
-/** Longest wait of shutdown between two looks at the stop timeout, in
-    milliseconds: a later `pstrhttp_stop` may have shortened it. */
-#define SHUTDOWN_TICK 20
 
 /** Daemon options set here, with room for the user's array. */
 #define OPTION_MAX 16
@@ -367,7 +355,7 @@ static enum MHD_Result on_body(struct req *r, const char *data, size_t size) {
 
     case REQ_DISCARD:
         r->discarded += size;
-        return r->discarded <= DISCARD_MAX ? MHD_YES : MHD_NO;
+        return r->discarded <= PSTRHTTP__DISCARD_MAX ? MHD_YES : MHD_NO;
 
     default:
         /* Data before RUN_BODY breaks the contract: give up. */
@@ -803,7 +791,25 @@ static void add_option(
 }
 
 /* Rounds milliseconds up to whole seconds. */
-static unsigned seconds(unsigned ms) { return ms / 1000 + (ms % 1000 != 0); }
+/* One inactivity timeout, in seconds, stands for the three: the longest
+   wins, defaults included, so no stage is cut short. */
+static unsigned inactivity_timeout(const struct pstrhttp_limits *lim) {
+    unsigned header = pstrhttp__timeout(
+        lim->headerTimeoutMs, PSTRHTTP__DEFAULT_HEADER_MS
+    );
+    unsigned body = pstrhttp__timeout(
+        lim->bodyTimeoutMs, PSTRHTTP__DEFAULT_BODY_MS
+    );
+    unsigned ms = pstrhttp__timeout(
+        lim->idleTimeoutMs, PSTRHTTP__DEFAULT_IDLE_MS
+    );
+
+    if (header > ms)
+        ms = header;
+    if (body > ms)
+        ms = body;
+    return ms / 1000 + (ms % 1000 != 0);
+}
 
 static int read_tls(struct mhd *m, const struct pstrhttp_tls *tls) {
     pstrhttp_t *srv = m->srv;
@@ -846,7 +852,6 @@ static int configure(struct mhd *m) {
     const struct pstrhttp_opt *opt = &srv->opt;
     const struct pstrhttp_microhttpd_opt *bopt = opt->backendOptions;
     const struct pstrhttp_limits *lim = &opt->limits;
-    unsigned timeout = 0;
     size_t n = 0, memory;
 
     m->flags = MHD_USE_INTERNAL_POLLING_THREAD | MHD_USE_AUTO
@@ -904,19 +909,16 @@ static int configure(struct mhd *m) {
             m, &n, MHD_OPTION_THREAD_POOL_SIZE, (intptr_t)opt->ioThreads, NULL
         );
 
-    /* One inactivity timeout stands for the three: the longest wins, so
-       no stage is cut short. */
-    if (lim->headerTimeoutMs > timeout)
-        timeout = lim->headerTimeoutMs;
-    if (lim->bodyTimeoutMs > timeout)
-        timeout = lim->bodyTimeoutMs;
-    if (lim->idleTimeoutMs > timeout)
-        timeout = lim->idleTimeoutMs;
-    timeout = timeout ? seconds(timeout) : DEFAULT_TIMEOUT;
-    add_option(m, &n, MHD_OPTION_CONNECTION_TIMEOUT, (intptr_t)timeout, NULL);
+    add_option(
+        m,
+        &n,
+        MHD_OPTION_CONNECTION_TIMEOUT,
+        (intptr_t)inactivity_timeout(lim),
+        NULL
+    );
 
     /* The request line and headers live in the connection memory. */
-    memory = (lim->maxHeaders ? lim->maxHeaders : DEFAULT_MAX_HEADERS)
+    memory = (lim->maxHeaders ? lim->maxHeaders : PSTRHTTP__DEFAULT_MAX_HEADERS)
         + MEMORY_EXTRA;
     if (memory < MEMORY_MIN)
         memory = MEMORY_MIN;
@@ -1115,7 +1117,7 @@ static void shutdown_daemon(struct mhd *m) {
     while (m->busy) {
         unsigned timeout = pstrhttp__stop_timeout(m->srv);
         int64_t left = timeout == PSTRHTTP__NO_STOP
-            ? SHUTDOWN_TICK
+            ? PSTRHTTP__SHUTDOWN_TICK_MS
             : start + (int64_t)timeout - now_ms();
         struct timespec deadline;
 
@@ -1125,10 +1127,10 @@ static void shutdown_daemon(struct mhd *m) {
             cancel_parked(m);
             if (!m->busy)
                 break;
-            left = SHUTDOWN_TICK;
+            left = PSTRHTTP__SHUTDOWN_TICK_MS;
         }
-        if (left > SHUTDOWN_TICK)
-            left = SHUTDOWN_TICK;
+        if (left > PSTRHTTP__SHUTDOWN_TICK_MS)
+            left = PSTRHTTP__SHUTDOWN_TICK_MS;
 
         pf_deadline_ns(&deadline, left * 1000000);
         pf_cnd_timedwait(&m->idle, &m->lock, &deadline);

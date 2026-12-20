@@ -63,8 +63,7 @@
 /** Time to wait for the peer's close frame after ours. */
 #define CLOSE_TIMEOUT_MS 5000
 
-/** Default for `limits.idleTimeoutMs` and `maxWsMessage`. */
-#define DEFAULT_IDLE_MS 60000
+/** Default for `limits.maxWsMessage`. */
 #define DEFAULT_MAX_MESSAGE ((size_t)1 << 20)
 
 /** Bytes read at once, and reads per event, so one busy connection
@@ -991,8 +990,9 @@ int pstrhttp__wsloop_start(pstrhttp_t *srv) {
     memset(l, 0, sizeof(*l));
     l->srv = srv;
     l->maxMessage = lim->maxWsMessage ? lim->maxWsMessage : DEFAULT_MAX_MESSAGE;
-    l->idleNs = (uint64_t)(lim->idleTimeoutMs ? lim->idleTimeoutMs
-                                              : DEFAULT_IDLE_MS)
+    l->idleNs = (uint64_t)pstrhttp__timeout(
+                    lim->idleTimeoutMs, PSTRHTTP__DEFAULT_IDLE_MS
+                )
         * 1000000u;
     listinit(struct pstrhttp_ws_t, link, &l->incoming);
     listinit(struct pstrhttp_ws_t, pendingLink, &l->pending);

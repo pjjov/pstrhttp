@@ -1282,6 +1282,39 @@ static int test_options(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+/* Setting one timeout leaves the others at their defaults. */
+static int test_timeout_defaults(int seed, int i) {
+    struct pstrhttp_opt opt;
+    struct client c;
+    struct reply r;
+    pstrhttp_t *srv;
+    (void)seed, (void)i;
+    SKIP_UNLESS_BUILT();
+
+    base_options(&opt);
+    opt.limits.headerTimeoutMs = 1000;
+    srv = pstrhttp_open(&opt);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_start(srv), 0);
+
+    PF_ASSERT_ALWAYS_EQ(client_open(&c, http_port(srv)), 0);
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(
+            &c, "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nab"
+        ),
+        0
+    );
+    sleep_ms(3000);
+    PF_ASSERT_ALWAYS_EQ(client_send(&c, "cd"), 0);
+    PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
+    PF_ASSERT_ALWAYS_EQ(r.status, 200);
+    PF_ASSERT_ALWAYS_EQ(r.bodyLength, (size_t)4);
+    client_close(&c);
+
+    pstrhttp_close(srv);
+    return PF_TEST_PASS;
+}
+
 /* ------------------------------------------------------------------------ */
 /* WebSockets                                                               */
 /* ------------------------------------------------------------------------ */
@@ -1551,7 +1584,8 @@ static int test_ws_stop(int seed, int i) {
     X(stream_stop)         \
     X(workers)             \
     X(user_socket)         \
-    X(options)
+    X(options)             \
+    X(timeout_defaults)
 #define WS_TESTS(X) \
     X(ws)           \
     X(ws_stop)

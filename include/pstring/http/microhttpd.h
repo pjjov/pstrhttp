@@ -19,7 +19,8 @@
       IPv6 and IPv4 with `PSTRHTTP_OPT_IPV6`.
     - libmicrohttpd has one inactivity timeout: the longest of
       `headerTimeoutMs`, `bodyTimeoutMs` and `idleTimeoutMs`, rounded up
-      to seconds, or 60 seconds if none is set.
+      to seconds. The ones that aren't set count with their defaults, so
+      a timeout below 60 seconds needs all three.
     - `maxHeaders` sets the connection memory limit (`maxHeaders` plus
       16 KiB, at least 32 KiB), which holds the request line, headers and
       buffers; larger requests get 431 (414 for a long target).

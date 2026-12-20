@@ -35,6 +35,24 @@ enum pstrhttp__caps {
     PSTRHTTP__CAP_SOCKET = 1u << 5,  /** A listening socket from the user */
 };
 
+/** Defaults of `struct pstrhttp_limits`, see http.h. */
+#define PSTRHTTP__DEFAULT_MAX_HEADERS ((size_t)16 << 10)
+#define PSTRHTTP__DEFAULT_HEADER_MS 30000u
+#define PSTRHTTP__DEFAULT_BODY_MS 60000u
+#define PSTRHTTP__DEFAULT_IDLE_MS 60000u
+
+/** An unwanted request body up to this size is read and dropped to keep
+    the connection; with more left it is closed. */
+#define PSTRHTTP__DISCARD_MAX ((size_t)64 << 10)
+
+/** How often a stopping backend looks for a shorter stop timeout. */
+#define PSTRHTTP__SHUTDOWN_TICK_MS 20
+
+/** Returns a timeout option, or its default if it isn't set. */
+static inline unsigned pstrhttp__timeout(unsigned ms, unsigned otherwise) {
+    return ms ? ms : otherwise;
+}
+
 struct pstrhttp__backend {
     const char *name;
     enum pstrhttp_backend id;

@@ -71,12 +71,6 @@
 #include <stdio.h>
 #include <string.h>
 
-/** Defaults for `limits`. */
-#define DEFAULT_MAX_HEADERS ((size_t)16 << 10)
-#define DEFAULT_HEADER_MS 30000
-#define DEFAULT_BODY_MS 60000
-#define DEFAULT_IDLE_MS 60000
-
 /** Time without any progress writing a response, and time to drop input
     before closing. */
 #define WRITE_MS 60000
@@ -96,12 +90,9 @@
 /** Bytes written before other connections get a turn. */
 #define WRITE_BUDGET ((size_t)1 << 20)
 
-/** Unread body bytes dropped to keep a connection open. */
-#define DISCARD_MAX ((size_t)64 << 10)
-
 /** Longest wait of shutdown between two looks at the stop timeout: a
     later `pstrhttp_stop` may have shortened it. */
-#define SHUTDOWN_TICK_NS (20 * (uint64_t)1000000)
+#define SHUTDOWN_TICK_NS (PSTRHTTP__SHUTDOWN_TICK_MS * (uint64_t)1000000)
 
 /** Pause in accepting when the system is out of descriptors or memory. */
 #define ACCEPT_PAUSE_NS (100 * (uint64_t)1000000)
@@ -409,7 +400,7 @@ bool pstrhttp__conn_reusable(const struct pstrhttp__conn *c) {
     /* A client still waiting for `100 Continue` may or may not send the
        body now. Otherwise drop what is left, if it isn't much; an unknown
        size shows later. */
-    return !c->expect && (c->unsized || c->bodyLeft <= DISCARD_MAX);
+    return !c->expect && (c->unsized || c->bodyLeft <= PSTRHTTP__DISCARD_MAX);
 }
 
 /* Makes room for a piece of a body of up to OUT_CHUNK bytes behind what is
@@ -796,7 +787,7 @@ static bool step_drain(struct pstrhttp__conn *c) {
         if (rc)
             break;
         c->discarded += c->in.pos - before;
-        if (c->discarded > DISCARD_MAX)
+        if (c->discarded > PSTRHTTP__DISCARD_MAX)
             break;
     }
     if (c->bodyDone)
@@ -1370,13 +1361,13 @@ int pstrhttp__loops_create(
     srv->backendData = h;
 
     h->durations[PSTRHTTP__T_HEAD] = duration(
-        lim->headerTimeoutMs, DEFAULT_HEADER_MS
+        lim->headerTimeoutMs, PSTRHTTP__DEFAULT_HEADER_MS
     );
     h->durations[PSTRHTTP__T_BODY] = duration(
-        lim->bodyTimeoutMs, DEFAULT_BODY_MS
+        lim->bodyTimeoutMs, PSTRHTTP__DEFAULT_BODY_MS
     );
     h->durations[PSTRHTTP__T_IDLE] = duration(
-        lim->idleTimeoutMs, DEFAULT_IDLE_MS
+        lim->idleTimeoutMs, PSTRHTTP__DEFAULT_IDLE_MS
     );
     h->durations[PSTRHTTP__T_WRITE] = duration(WRITE_MS, 0);
     h->durations[PSTRHTTP__T_LINGER] = duration(LINGER_MS, 0);
@@ -1407,7 +1398,8 @@ int pstrhttp__loops_create(
         l->h = h;
         l->srv = srv;
         l->wire = w;
-        l->maxHeaders = lim->maxHeaders ? lim->maxHeaders : DEFAULT_MAX_HEADERS;
+        l->maxHeaders = lim->maxHeaders ? lim->maxHeaders
+                                        : PSTRHTTP__DEFAULT_MAX_HEADERS;
         mpscinit(struct pstrhttp__conn, mail, &l->mail);
         PF_ATOMIC_STORE(&l->senders, 0);
         listinit(struct pstrhttp__conn, link, &l->conns);
