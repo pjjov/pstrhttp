@@ -12,6 +12,11 @@
 #include "tests.h"
 
 #include "backend.h"
+#include "ctx.h"
+#include "server.h"
+#include "tree.h"
+#include "ws.h"
+
 #include "wsframe.h"
 
 #include <cpolyfill/errno.h>

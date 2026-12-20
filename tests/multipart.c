@@ -10,12 +10,17 @@
 
 #include "tests.h"
 
-#include "internal.h"
+#include "ctx.h"
+#include "server.h"
+#include "tree.h"
+
 #include "multipart.h"
 
 #include <allocator_std.h>
 #include <cpolyfill/errno.h>
 #include <errno.h>
+#include <pstring/format.h>
+#include <pstring/transform.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

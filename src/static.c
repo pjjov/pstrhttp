@@ -28,12 +28,16 @@
     leaked); other errors are 500.
 */
 
-#include "internal.h"
+#include "ctx.h"
+#include "file.h"
+#include "router.h"
 #include "syntax.h"
+#include "tree.h"
 
 #include <cpolyfill/fs.h>
 #include <cpolyfill/io.h>
 #include <errno.h>
+#include <pstring/transform.h>
 #include <stdio.h>
 #include <string.h>
 

@@ -8,14 +8,23 @@
 /*  Contexts: the pool, the start and end of an exchange as the backends
     see it, per-request values, request IDs and logging. */
 
+#include "ctx.h"
 #include "backend.h"
-#include "internal.h"
+#include "middleware.h"
 #include "multipart.h"
+#include "path.h"
+#include "request.h"
+#include "router.h"
+#include "server.h"
+#include "stream.h"
 #include "syntax.h"
+#include "tree.h"
+#include "ws.h"
 
 #include <cpolyfill/io.h>
 #include <cpolyfill/stdc.h>
 #include <errno.h>
+#include <pstring/transform.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>

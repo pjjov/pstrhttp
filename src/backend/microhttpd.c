@@ -64,6 +64,13 @@
 */
 
 #include "backend.h"
+#include "ctx.h"
+#include "net.h"
+#include "response.h"
+#include "server.h"
+#include "stream.h"
+#include "syntax.h"
+#include "ws.h"
 
 #include <pstring/http/microhttpd.h>
 

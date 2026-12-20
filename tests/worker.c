@@ -11,7 +11,9 @@
 
 #include "tests.h"
 
-#include "internal.h"
+#include "ctx.h"
+#include "server.h"
+#include "tree.h"
 
 #include <cpolyfill/atomic.h>
 #include <cpolyfill/threads.h>

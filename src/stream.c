@@ -33,11 +33,16 @@
     `pstrhttp_stream_end`.
 */
 
+#include "stream.h"
 #include "backend.h"
-#include "internal.h"
+#include "ctx.h"
+#include "response.h"
+#include "server.h"
 
 #include <errno.h>
 #include <iter/spsc.h>
+#include <pstring/format.h>
+#include <pstring/transform.h>
 #include <stdio.h>
 #include <string.h>
 

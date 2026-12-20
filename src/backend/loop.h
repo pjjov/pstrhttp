@@ -17,10 +17,10 @@
 #ifndef PSTRHTTP_LOOP_H
 #define PSTRHTTP_LOOP_H
 
-#include "backend.h"
-
+#include "ctx.h"
 #include "fcgi.h"
 #include "h1.h"
+#include "server.h"
 
 #include <cpolyfill/poller.h>
 #include <iter/list.h>

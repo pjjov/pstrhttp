@@ -12,7 +12,10 @@
     (or `pstrhttp__build`) to `pstrhttp_close`, so `pstrhttp_dispatch`
     uses it too. */
 
-#include "internal.h"
+#include "worker.h"
+#include "ctx.h"
+#include "pipeline.h"
+#include "server.h"
 
 #include <errno.h>
 #include <iter/iter.h>

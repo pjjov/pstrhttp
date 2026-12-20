@@ -9,10 +9,13 @@
     use into the context arena; both parsers skip malformed pairs instead
     of failing the request. */
 
-#include "internal.h"
+#include "request.h"
+#include "ctx.h"
+#include "router.h"
 #include "syntax.h"
 
 #include <errno.h>
+#include <pstring/format.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------------ */

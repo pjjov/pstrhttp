@@ -23,7 +23,11 @@ include/pstring/http.h          public API (backend-agnostic)
 include/pstring/http/<name>.h   backend options and native handles
                                 (microhttpd, fastcgi)
 include/pstring/http/json.h     JSON helpers over pstring-serde (optional)
-src/internal.h                  private types shared by core and backends
+src/server.h, ctx.h             the server object and the context, the two types
+                                most files work on
+src/tree.h, router.h, path.h    nodes and hooks, compiled routes, path patterns
+src/{pipeline,worker,request,response,file,stream,ws,middleware}.h
+                                what those parts offer to the rest of the core
 src/syntax.h                    slices, ASCII case, tokens, lists, numbers and
                                 escapes, inline (the parsers share them)
 src/backend.h                   private backend vtable and backend -> core calls

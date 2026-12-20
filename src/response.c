@@ -9,11 +9,14 @@
     and values are checked here so no backend can be made to write CR, LF
     or NUL, and framing headers stay under the backend's control. */
 
-#include "internal.h"
+#include "response.h"
+#include "ctx.h"
 #include "syntax.h"
 
 #include <cpolyfill/io.h>
 #include <errno.h>
+#include <pstring/format.h>
+#include <pstring/transform.h>
 #include <stdint.h>
 #include <string.h>
 

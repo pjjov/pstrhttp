@@ -36,9 +36,19 @@
     the context to the pool.
 */
 
+#include "pipeline.h"
 #include "backend.h"
-#include "internal.h"
+#include "ctx.h"
+#include "file.h"
+#include "middleware.h"
 #include "multipart.h"
+#include "request.h"
+#include "response.h"
+#include "router.h"
+#include "server.h"
+#include "syntax.h"
+#include "tree.h"
+#include "ws.h"
 
 #include <cpolyfill/errno.h>
 #include <errno.h>

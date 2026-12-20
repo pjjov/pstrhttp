@@ -10,9 +10,16 @@
     whatever its backend, can also dispatch requests in process. */
 
 #include "backend.h"
+#include "ctx.h"
+#include "response.h"
+#include "server.h"
+#include "stream.h"
+#include "syntax.h"
 
 #include <errno.h>
 #include <iter/mpsc.h>
+#include <pstring/format.h>
+#include <pstring/transform.h>
 #include <stdio.h>
 #include <string.h>
 

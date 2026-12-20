@@ -9,8 +9,9 @@
     the server and returns the dead node, which every builder accepts and
     ignores, so users don't need to check return values. */
 
-#include "internal.h"
-#include "syntax.h"
+#include "tree.h"
+#include "path.h"
+#include "server.h"
 
 #include <errno.h>
 #include <string.h>

@@ -15,7 +15,11 @@
     never by the request.
 */
 
-#include "internal.h"
+#include "router.h"
+#include "path.h"
+#include "server.h"
+#include "syntax.h"
+#include "tree.h"
 
 #include <errno.h>
 #include <iter/hash.h>

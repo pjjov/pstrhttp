@@ -11,7 +11,9 @@
 
 #include "tests.h"
 
-#include "internal.h"
+#include "ctx.h"
+#include "server.h"
+#include "tree.h"
 
 #include <cpolyfill/dirent.h>
 #include <cpolyfill/fs.h>

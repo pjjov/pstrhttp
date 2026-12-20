@@ -19,7 +19,9 @@
     fully understand.
 */
 
-#include "internal.h"
+#include "file.h"
+#include "ctx.h"
+#include "response.h"
 #include "syntax.h"
 
 #include <cpolyfill/fs.h>
@@ -28,6 +30,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <pstring/encoding.h>
+#include <pstring/transform.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>

@@ -59,6 +59,13 @@
 */
 
 #include "loop.h"
+#include "backend.h"
+#include "ctx.h"
+#include "net.h"
+#include "response.h"
+#include "server.h"
+#include "stream.h"
+#include "ws.h"
 
 #include <cpolyfill/errno.h>
 #include <cpolyfill/io.h>

@@ -10,9 +10,12 @@
 
 #include "tests.h"
 
-#include "internal.h"
+#include "ctx.h"
+#include "server.h"
+#include "tree.h"
 
 #include <errno.h>
+#include <pstring/format.h>
 #include <stdarg.h>
 #include <string.h>
 

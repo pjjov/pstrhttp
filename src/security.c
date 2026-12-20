@@ -12,8 +12,14 @@
     copied into the server arena when the hook is added.
 */
 
-#include "internal.h"
+#include "ctx.h"
+#include "middleware.h"
+#include "request.h"
+#include "response.h"
+#include "router.h"
+#include "server.h"
 #include "syntax.h"
+#include "tree.h"
 
 #include <cpolyfill/random.h>
 #include <cpolyfill/time.h>

@@ -9,10 +9,13 @@
 
 #include "tests.h"
 
-#include "internal.h"
+#include "ctx.h"
+#include "server.h"
+#include "tree.h"
 
 #include <cpolyfill/threads.h>
 #include <errno.h>
+#include <pstring/transform.h>
 #include <stdio.h>
 #include <string.h>
 

@@ -9,9 +9,13 @@
 
 #include "tests.h"
 
-#include "internal.h"
+#include "ctx.h"
+#include "response.h"
+#include "server.h"
+#include "tree.h"
 
 #include <errno.h>
+#include <pstring/transform.h>
 #include <string.h>
 
 static int h_headers(pstrhttp_ctx_t *ctx) {

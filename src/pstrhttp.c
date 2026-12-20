@@ -8,7 +8,12 @@
 /*  Server lifecycle and shared helpers. */
 
 #include "backend.h"
-#include "internal.h"
+#include "ctx.h"
+#include "router.h"
+#include "server.h"
+#include "tree.h"
+#include "worker.h"
+#include "ws.h"
 
 #include <allocator_std.h>
 #include <cpolyfill/random.h>

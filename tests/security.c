@@ -10,11 +10,15 @@
 
 #include "tests.h"
 
-#include "internal.h"
+#include "ctx.h"
+#include "middleware.h"
+#include "server.h"
+#include "tree.h"
 
 #include <cpolyfill/threads.h>
 #include <cpolyfill/time.h>
 #include <errno.h>
+#include <pstring/format.h>
 #include <stdio.h>
 #include <string.h>
 

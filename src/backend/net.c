@@ -7,7 +7,9 @@
 
 /*  Socket helpers shared by the backends that listen themselves. */
 
+#include "net.h"
 #include "backend.h"
+#include "server.h"
 
 #include <cpolyfill/errno.h>
 #include <errno.h>

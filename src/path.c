@@ -8,7 +8,7 @@
 /*  Path patterns and request path normalization. Both work on untrusted
     or user-supplied input: bounded loops, no recursion, no allocation. */
 
-#include "internal.h"
+#include "path.h"
 #include "syntax.h"
 
 #include <errno.h>

@@ -20,10 +20,12 @@
 #ifndef PSTRHTTP_BACKEND_H
 #define PSTRHTTP_BACKEND_H
 
-#include "internal.h"
+#include <pstring/http.h>
 
 #include <cpolyfill/errno.h>
 #include <cpolyfill/socket.h>
+#include <stdbool.h>
+#include <stddef.h>
 
 /** Features a backend supports. `pstrhttp_open` fails with ENOTSUP when
     the tree or options need one that is missing. */
@@ -137,20 +139,6 @@ static inline int pstrhttp__errno(int code) {
     return code ? pf_error_to_errno(code) : 0;
 }
 
-/* Socket helpers for backends (backend/net.c). */
-
-/** Binds the listening socket from the server options, or takes the
-    user's (`*owned` is false: don't close it), and finds its port, 0 for
-    a UNIX socket. On
-    failure `*sock` is only set if `*owned`. Returns 0 or an errno code. */
-int pstrhttp__listen(
-    pstrhttp_t *srv, pf_socket_t *sock, bool *owned, int *port
-);
-
-/** Writes an IP address without its port, IPv4-mapped IPv6 addresses
-    (dual stack) as plain IPv4; "" for other families and NULL. */
-void pstrhttp__address_text(const struct sockaddr *sa, char *out, size_t size);
-
 /* Backend -> core.
 
    An exchange goes:
@@ -178,6 +166,19 @@ void pstrhttp__address_text(const struct sockaddr *sa, char *out, size_t size);
 enum pstrhttp__run {
     PSTRHTTP__RUN_OK = 0, /** The response was sent, or the step parked */
     PSTRHTTP__RUN_BODY,   /** Feed the body, then call `exchange_run` */
+};
+
+/** A request as parsed by a backend, handed to `pstrhttp__exchange_begin`.
+    Strings only need to live until that call returns. Whether a body
+    follows is read from `Content-Length` and `Transfer-Encoding`. */
+struct pstrhttp__request {
+    pstring_t method;
+    pstring_t target; /** Raw request target */
+    const pstring_t *headerNames;
+    const pstring_t *headerValues;
+    size_t headerCount;
+    pstring_t remoteAddr;
+    bool secure;
 };
 
 /** Starts an exchange: the request line and headers are complete.

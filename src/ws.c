@@ -42,8 +42,14 @@
     `pstrhttp__destroy` stops the loop, which aborts what is left.
 */
 
+#include "ws.h"
 #include "backend.h"
-#include "internal.h"
+#include "ctx.h"
+#include "response.h"
+#include "router.h"
+#include "server.h"
+#include "syntax.h"
+#include "tree.h"
 #include "wsframe.h"
 
 #include <cpolyfill/errno.h>

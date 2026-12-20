@@ -9,7 +9,11 @@
 
 #include "tests.h"
 
-#include "internal.h"
+#include "ctx.h"
+#include "path.h"
+#include "router.h"
+#include "server.h"
+#include "tree.h"
 
 #include <errno.h>
 #include <string.h>
