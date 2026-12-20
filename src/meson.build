@@ -4,21 +4,30 @@
 src = files(
     'backend/dispatch.c',
     'backend/net.c',
+    'cors.c',
     'ctx.c',
+    'date.c',
+    'exchange.c',
     'file.c',
+    'headers.c',
+    'mime.c',
     'multipart.c',
     'path.c',
     'pipeline.c',
+    'pool.c',
+    'proxy.c',
     'pstrhttp.c',
+    'ratelimit.c',
     'request.c',
     'response.c',
     'router.c',
-    'security.c',
     'static.c',
     'stream.c',
     'tree.c',
     'worker.c',
     'ws.c',
+    'ws_handshake.c',
+    'ws_loop.c',
     'wsframe.c',
 )
 
@@ -35,7 +44,7 @@ if http1_enabled
 endif
 
 if fastcgi_enabled or http1_enabled
-    src += files('backend/loop.c')
+    src += files('backend/accept.c', 'backend/conn.c', 'backend/loop.c')
 endif
 
 lib_deps = core_deps + backend_deps

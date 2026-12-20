@@ -19,7 +19,7 @@
 
 struct pstrhttp__route;
 
-/** A hook and its data, which built-in middleware (security.c) reads
+/** A hook and its data, which built-in middleware (ratelimit.c) reads
     from `ctx->hookData` while it runs; NULL for `pstrhttp_use`. */
 typedef struct pstrhttp__hook {
     pstrhttp_fn *fn;

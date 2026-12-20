@@ -29,7 +29,7 @@
     Lifetime: two references, the user's (until `pstrhttp_stream_end`)
     and the exchange's (until the backend's `exchange_done`). The context
     returns to the pool with the last one. Until then it counts as an
-    orphan (see ctx.c), so `pstrhttp_close` waits for
+    orphan (see exchange.c), so `pstrhttp_close` waits for
     `pstrhttp_stream_end`.
 */
 

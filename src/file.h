@@ -12,10 +12,18 @@
 
 #include <pstring/http.h>
 
+#include <stdbool.h>
 #include <time.h>
 
 /** Writes an IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`). */
 void pstrhttp__http_date(time_t t, char out[64]);
+
+/** Parses an IMF-fixdate; the obsolete formats count as invalid, which
+    only makes a conditional request unconditional. */
+bool pstrhttp__parse_date(const pstring_t *value, time_t *out);
+
+/** Returns the content type for a file name, by its extension. */
+const char *pstrhttp__content_type(const char *name);
 
 /** Responds with the file open as `fd` (taken, closed on failure):
     validators, conditional and range requests, the content type from

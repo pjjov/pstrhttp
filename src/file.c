@@ -36,153 +36,6 @@
 #include <time.h>
 
 /* ------------------------------------------------------------------------ */
-/* Content types                                                            */
-/* ------------------------------------------------------------------------ */
-
-/* Sorted by extension, for bsearch. Text types carry a charset. */
-static const struct mime {
-    const char *ext;
-    const char *type;
-} mimes[] = {
-    { "avif", "image/avif" },
-    { "bmp", "image/bmp" },
-    { "css", "text/css; charset=utf-8" },
-    { "csv", "text/csv; charset=utf-8" },
-    { "gif", "image/gif" },
-    { "gz", "application/gzip" },
-    { "htm", "text/html; charset=utf-8" },
-    { "html", "text/html; charset=utf-8" },
-    { "ico", "image/vnd.microsoft.icon" },
-    { "jpeg", "image/jpeg" },
-    { "jpg", "image/jpeg" },
-    { "js", "text/javascript; charset=utf-8" },
-    { "json", "application/json" },
-    { "map", "application/json" },
-    { "md", "text/markdown; charset=utf-8" },
-    { "mjs", "text/javascript; charset=utf-8" },
-    { "mp3", "audio/mpeg" },
-    { "mp4", "video/mp4" },
-    { "oga", "audio/ogg" },
-    { "ogg", "audio/ogg" },
-    { "ogv", "video/ogg" },
-    { "otf", "font/otf" },
-    { "pdf", "application/pdf" },
-    { "png", "image/png" },
-    { "svg", "image/svg+xml" },
-    { "tar", "application/x-tar" },
-    { "ttf", "font/ttf" },
-    { "txt", "text/plain; charset=utf-8" },
-    { "wasm", "application/wasm" },
-    { "wav", "audio/wav" },
-    { "webm", "video/webm" },
-    { "webmanifest", "application/manifest+json" },
-    { "webp", "image/webp" },
-    { "woff", "font/woff" },
-    { "woff2", "font/woff2" },
-    { "xml", "application/xml" },
-    { "zip", "application/zip" },
-};
-
-static int mime_cmp(const void *key, const void *item) {
-    return strcmp(key, ((const struct mime *)item)->ext);
-}
-
-/* Returns the content type for a file name, by its extension. */
-static const char *content_type(const char *name) {
-    const char *base = strrchr(name, '/'), *dot;
-    char ext[16];
-    size_t n;
-    const struct mime *m;
-
-    base = base ? base + 1 : name;
-    dot = strrchr(base, '.');
-    if (!dot || dot == base || (n = strlen(dot + 1)) == 0 || n >= sizeof(ext))
-        return "application/octet-stream";
-
-    for (size_t i = 0; i <= n; i++) {
-        ext[i] = (char)pf_tolower(dot[1 + i]);
-    }
-    m = bsearch(
-        ext, mimes, sizeof(mimes) / sizeof(*mimes), sizeof(*mimes), mime_cmp
-    );
-    return m ? m->type : "application/octet-stream";
-}
-
-/* ------------------------------------------------------------------------ */
-/* Dates                                                                    */
-/* ------------------------------------------------------------------------ */
-
-static const char days[7][4] = {
-    "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"
-};
-static const char months[12][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-
-void pstrhttp__http_date(time_t t, char out[64]) {
-    struct tm tm;
-
-    if (!pf_gmtime_r(&t, &tm)) {
-        t = 0;
-        pf_gmtime_r(&t, &tm);
-    }
-    snprintf(
-        out,
-        64,
-        "%s, %02d %s %04d %02d:%02d:%02d GMT",
-        days[tm.tm_wday % 7],
-        tm.tm_mday,
-        months[tm.tm_mon % 12],
-        tm.tm_year + 1900,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
-    );
-}
-
-/* Reads `n` digits. */
-static bool digits(const char *s, int n, int *out) {
-    *out = 0;
-    for (int i = 0; i < n; i++) {
-        if (!pf_isdigit(s[i]))
-            return false;
-        *out = *out * 10 + (s[i] - '0');
-    }
-    return true;
-}
-
-/* Parses an IMF-fixdate; the obsolete formats count as invalid, which
-   only makes a conditional request unconditional. */
-static bool parse_date(const pstring_t *value, time_t *out) {
-    const char *s = pstrbuf(value);
-    struct tm tm = { 0 };
-    int month = -1, year, day, hour, min, sec;
-
-    if (pstrlen(value) != 29 || memcmp(s + 3, ", ", 2) != 0 || s[7] != ' '
-        || s[11] != ' ' || s[16] != ' ' || s[19] != ':' || s[22] != ':'
-        || memcmp(s + 25, " GMT", 4) != 0)
-        return false;
-
-    for (int i = 0; i < 12; i++) {
-        if (memcmp(s + 8, months[i], 3) == 0)
-            month = i;
-    }
-    if (month < 0 || !digits(s + 5, 2, &day) || !digits(s + 12, 4, &year)
-        || !digits(s + 17, 2, &hour) || !digits(s + 20, 2, &min)
-        || !digits(s + 23, 2, &sec) || day < 1 || day > 31 || hour > 23
-        || min > 59 || sec > 60)
-        return false;
-
-    tm.tm_year = year - 1900;
-    tm.tm_mon = month;
-    tm.tm_mday = day;
-    tm.tm_hour = hour;
-    tm.tm_min = min;
-    tm.tm_sec = sec;
-    *out = pf_timegm(&tm);
-    return *out != (time_t)-1;
-}
-
-/* ------------------------------------------------------------------------ */
 /* Validators                                                               */
 /* ------------------------------------------------------------------------ */
 
@@ -232,7 +85,7 @@ static bool if_range(const pstring_t *value, const char *etag, time_t mtime) {
     if (pstrlen(value) && pstrbuf(value)[0] == '"')
         return pstrlen(value) == strlen(etag)
             && memcmp(pstrbuf(value), etag, pstrlen(value)) == 0;
-    return parse_date(value, &date) && date == mtime;
+    return pstrhttp__parse_date(value, &date) && date == mtime;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -407,7 +260,8 @@ int pstrhttp__file_respond(
         if ((h = pstrhttp_header(ctx, "If-None-Match", 0)))
             notModified = none_match(h, etag);
         else if ((h = pstrhttp_header(ctx, "If-Modified-Since", 0)))
-            notModified = parse_date(h, &since) && st.mtime.tv_sec <= since;
+            notModified = pstrhttp__parse_date(h, &since)
+                && st.mtime.tv_sec <= since;
     }
     if (notModified) {
         pf_close(fd);
@@ -459,7 +313,7 @@ int pstrhttp__file_respond(
         fd,
         (int64_t)first,
         size ? (int64_t)(last - first + 1) : 0,
-        content_type(name)
+        pstrhttp__content_type(name)
     );
 }
 

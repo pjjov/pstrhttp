@@ -80,7 +80,7 @@ struct pstrhttp_t {
     const struct pstrhttp__backend *backend;
     void *backendData;
 
-    /** Idle contexts, see ctx.c. */
+    /** Idle contexts, see pool.c. */
     union pstrhttp__pool pool[PSTRHTTP__POOL_SHARDS];
     size_t poolShards; /** Initialized ones */
 

@@ -94,7 +94,7 @@ struct pstrhttp_ctx_t {
     pstring_t requestId;           /** Empty until first used */
     pstring_t bearer;              /** Slice set by `pstrhttp_bearer` */
 
-    /* CORS (security.c): the hook ran, and the settings for a preflight
+    /* CORS (cors.c): the hook ran, and the settings for a preflight
        the root pipeline answers. */
     bool corsDone;
     const struct pstrhttp__cors *preflight;
@@ -171,6 +171,13 @@ struct pstrhttp_ctx_t {
 
 /** Prepares the context pool. Returns 0 or ENOMEM. */
 int pstrhttp__pool_init(pstrhttp_t *srv);
+
+/** Takes a context from the pool, or makes one. NULL without memory. */
+pstrhttp_ctx_t *pstrhttp__ctx_get(pstrhttp_t *srv);
+
+/** Ends a context: runs the deferred calls, clears the arena and returns
+    it to the pool. Every exchange ends here. */
+void pstrhttp__ctx_put(pstrhttp_ctx_t *ctx);
 
 /** Frees the idle contexts of a server. */
 void pstrhttp__pool_free(pstrhttp_t *srv);

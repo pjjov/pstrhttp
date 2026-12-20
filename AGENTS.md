@@ -35,8 +35,9 @@ src/pstrhttp.c                  lifecycle, backend selection, log, sticky errors
 src/tree.c                      builders, keyed values, destructors
 src/path.c                      pattern checks, request path normalization
 src/router.c                    route compilation and matching
-src/ctx.c                       context pool, exchange begin/body/done, values,
-                                request IDs, per-request log
+src/pool.c                      pool of contexts and their arenas
+src/exchange.c                  exchange begin/body/done, held contexts
+src/ctx.c                       context accessors, values, request IDs, log
 src/request.c                   request accessors, query and cookie parsers
 src/response.c                  status, headers, body, redirects, cookies
 src/pipeline.c                  resumable pipeline, errors, suspend/resume,
@@ -44,25 +45,28 @@ src/pipeline.c                  resumable pipeline, errors, suspend/resume,
 src/worker.c                    worker pool (`opt.workers` threads, `channel`)
 src/multipart.{c,h}             streaming multipart/form-data parser
 src/file.c                      send_fd/send_file: validators, conditionals,
-                                ranges, MIME table
+                                ranges
+src/mime.c, date.c              content types by extension, HTTP dates
 src/static.c                    static file trees (dotfiles, symlinks, index)
 src/stream.c                    streamed responses: queue, back-pressure,
                                 SSE, sleep/kick handshake with the backend
-src/security.c                  CORS, security headers, rate limits, trusted
-                                proxies, `secure_equal`
+src/headers.c                   security headers, `secure_equal`
+src/proxy.c                     client address and scheme from trusted proxies
+src/ratelimit.c, cors.c         rate limits, CORS
 src/wsframe.{c,h}               RFC 6455 frame parser, UTF-8 validator, SHA-1
                                 and handshake accept key
-src/ws.c                        WebSocket handshake checks and the per-server
-                                WebSocket thread (poller, send queues, ping,
+src/ws.c                        WebSocket send queue and public API
+src/ws_handshake.c              handshake checks, hand-over of the socket
+src/ws_loop.c                   the per-server WebSocket thread (poller, ping,
                                 close handshake, shutdown)
 src/backend/<name>.c            one file per backend (dispatch = in-process tests,
                                 microhttpd = libmicrohttpd >= 1.0,
                                 http1 = built-in HTTP/1.1 server on loop.c,
                                 fastcgi = FastCGI responder on loop.c)
-src/backend/loop.{c,h}           event loop shared by the backends that speak a
-                                protocol themselves: sockets, threads, timers,
-                                limits, shutdown; a `pstrhttp__wire` adds the
-                                protocol
+src/backend/loop.{c,h}          event loop shared by the backends that speak a
+                                protocol themselves: threads, limits, shutdown;
+                                a `pstrhttp__wire` adds the protocol
+src/backend/conn.c, accept.c    its connections (a state machine) and accepting
 src/backend/net.c               listening socket and address helpers
 src/h1.{c,h}                    strict HTTP/1.1 request head and chunked body
                                 parser, no I/O (used by backend/http1.c)
@@ -211,7 +215,8 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
   only be closed after `pstrhttp__exchange_cancel` or
   `pstrhttp__stream_close` succeeded (`detach`).
 - What a protocol looks like on the wire stays in its `pstrhttp__wire`;
-  states, timers, limits and shutdown stay in loop.c.
+  states and timers stay in conn.c, threads and shutdown in loop.c, connection
+  limits in accept.c.
 - `pstrwrap` with length 0 means `strlen`: wrap bytes from the network
   with `pstrhttp__slice`.
 - Compare protocol names with `pstrhttp__same` or `pstrhttp__casecmp`
