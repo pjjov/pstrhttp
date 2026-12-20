@@ -250,11 +250,11 @@ static int init_hooks(pstrhttp_node_t *root, void *user) {
     return 0;
 }
 
-static bool hooks_are(vec(pstrhttp__hook) v, pstrhttp_fn **expected, size_t n) {
+static bool hooks_are(vec(pstrhttp__step) v, pstrhttp_fn **expected, size_t n) {
     if (veclen(v) != n)
         return false;
     for (size_t k = 0; k < n; k++)
-        if (vecget(v, k).fn != expected[k])
+        if (vecget(v, k).hook.fn != expected[k])
             return false;
     return true;
 }

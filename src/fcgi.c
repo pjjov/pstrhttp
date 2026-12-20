@@ -205,94 +205,118 @@ static char *put_path(char *out, const pstring_t *path) {
     return out;
 }
 
+/** Variables that become headers or parts of the target. */
+struct cgi {
+    pstring_t type, size, script, path, query;
+};
+
+/* Stores a variable that isn't a header; others are ignored. */
+static void set_variable(
+    struct pstrhttp__fcgi_request *req,
+    struct cgi *cgi,
+    const pstring_t *name,
+    const pstring_t *value
+) {
+    if (is(name, "REQUEST_METHOD"))
+        req->method = *value;
+    else if (is(name, "REQUEST_URI"))
+        req->target = *value;
+    else if (is(name, "CONTENT_TYPE"))
+        cgi->type = *value;
+    else if (is(name, "CONTENT_LENGTH"))
+        cgi->size = *value;
+    else if (is(name, "REMOTE_ADDR"))
+        req->remoteAddr = *value;
+    else if (is(name, "HTTPS"))
+        req->secure |= pstrlen(value) && !is(value, "off");
+    else if (is(name, "REQUEST_SCHEME"))
+        req->secure |= is(value, "https");
+    else if (is(name, "SCRIPT_NAME"))
+        cgi->script = *value;
+    else if (is(name, "PATH_INFO"))
+        cgi->path = *value;
+    else if (is(name, "QUERY_STRING"))
+        cgi->query = *value;
+}
+
+/* Adds the headers that describe the body. Returns 0 or a status. */
+static int body_headers(
+    struct pstrhttp__fcgi_request *req, const struct cgi *cgi
+) {
+    pstring_t chunked = pstrhttp__slice("chunked", 7);
+    const pstring_t *size = &cgi->size;
+    int rc = 0;
+
+    if (pstrlen(&cgi->type))
+        rc = add_header(req, pstrhttp__slice("Content-Type", 12), &cgi->type);
+    if (rc)
+        return rc;
+
+    /* Empty means there is none. */
+    if (pstrlen(size)) {
+        if (!pstrhttp__number(pstrbuf(size), pstrlen(size), &req->length))
+            return 400;
+        req->hasLength = true;
+        req->unsized = false;
+        return add_header(req, pstrhttp__slice("Content-Length", 14), size);
+    }
+    if (req->unsized)
+        return add_header(
+            req, pstrhttp__slice("Transfer-Encoding", 17), &chunked
+        );
+    return 0;
+}
+
+/* Rebuilds the target in `text` from the decoded parts. */
+static pstring_t build_target(const struct cgi *cgi, char *text) {
+    char *out = put_path(put_path(text, &cgi->script), &cgi->path);
+    size_t query = pstrlen(&cgi->query);
+
+    if (out == text)
+        *out++ = '/';
+    if (query) {
+        *out++ = '?';
+        memcpy(out, pstrbuf(&cgi->query), query);
+        out += query;
+    }
+    return pstrhttp__slice(text, (size_t)(out - text));
+}
+
 int pstrhttp__fcgi_parse(
     struct pstrhttp__fcgi_request *req,
     const char *params,
     size_t length,
     char *text
 ) {
-    pstring_t name, value, type, size, script, path, query;
+    const pstring_t none = pstrhttp__slice("", 0);
+    struct cgi cgi = { none, none, none, none, none };
     int rc;
 
     req->count = 0;
     req->secure = req->unsized = req->hasLength = false;
     req->length = 0;
-    req->method = pstrhttp__slice("", 0);
-    req->target = req->remoteAddr = req->method;
-    type = size = script = path = query = req->method;
+    req->method = req->target = req->remoteAddr = none;
 
     /* If a server sends a variable twice, the last one counts. */
     while (length) {
+        pstring_t name, value;
+
         if (!pstrhttp__fcgi_pair(&params, &length, &name, &value))
             return 400;
-
-        if (pstrlen(&name) >= 5 && memcmp(pstrbuf(&name), "HTTP_", 5) == 0) {
-            rc = add_http(req, &name, &value, &text);
-            if (rc)
-                return rc;
-        } else if (is(&name, "REQUEST_METHOD")) {
-            req->method = value;
-        } else if (is(&name, "REQUEST_URI")) {
-            req->target = value;
-        } else if (is(&name, "CONTENT_TYPE")) {
-            type = value;
-        } else if (is(&name, "CONTENT_LENGTH")) {
-            size = value;
-        } else if (is(&name, "REMOTE_ADDR")) {
-            req->remoteAddr = value;
-        } else if (is(&name, "HTTPS")) {
-            req->secure |= pstrlen(&value) && !is(&value, "off");
-        } else if (is(&name, "REQUEST_SCHEME")) {
-            req->secure |= is(&value, "https");
-        } else if (is(&name, "SCRIPT_NAME")) {
-            script = value;
-        } else if (is(&name, "PATH_INFO")) {
-            path = value;
-        } else if (is(&name, "QUERY_STRING")) {
-            query = value;
-        }
+        if (pstrlen(&name) < 5 || memcmp(pstrbuf(&name), "HTTP_", 5) != 0)
+            set_variable(req, &cgi, &name, &value);
+        else if ((rc = add_http(req, &name, &value, &text)))
+            return rc;
     }
 
     if (!pstrhttp__is_token(pstrbuf(&req->method), pstrlen(&req->method)))
         return 400;
-
-    if (pstrlen(&type)) {
-        pstrwrap(&name, "Content-Type", 0, 0);
-        rc = add_header(req, name, &type);
-        if (rc)
-            return rc;
-    }
-    /* Empty means there is none. */
-    if (pstrlen(&size)) {
-        if (!pstrhttp__number(pstrbuf(&size), pstrlen(&size), &req->length))
-            return 400;
-        req->hasLength = true;
-        req->unsized = false;
-        pstrwrap(&name, "Content-Length", 0, 0);
-        rc = add_header(req, name, &size);
-        if (rc)
-            return rc;
-    } else if (req->unsized) {
-        pstrwrap(&name, "Transfer-Encoding", 0, 0);
-        pstrwrap(&value, "chunked", 0, 0);
-        rc = add_header(req, name, &value);
-        if (rc)
-            return rc;
-    }
+    if ((rc = body_headers(req, &cgi)))
+        return rc;
 
     /* Not part of CGI, but every server has it: the target as sent. */
-    if (!pstrlen(&req->target)) {
-        char *out = put_path(put_path(text, &script), &path);
-
-        if (out == text)
-            *out++ = '/';
-        if (pstrlen(&query)) {
-            *out++ = '?';
-            memcpy(out, pstrbuf(&query), pstrlen(&query));
-            out += pstrlen(&query);
-        }
-        req->target = pstrhttp__slice(text, (size_t)(out - text));
-    }
+    if (!pstrlen(&req->target))
+        req->target = build_target(&cgi, text);
     return pstrhttp__is_value(pstrbuf(&req->target), pstrlen(&req->target))
         ? 0
         : 400;

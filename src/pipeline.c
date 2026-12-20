@@ -254,7 +254,7 @@ static void apply(pstrhttp_ctx_t *ctx, int rc) {
 
     switch (ctx->stage) {
     case PSTRHTTP__STAGE_BEFORE: {
-        size_t depth = vecget(route->beforeDepth, ctx->index);
+        size_t depth = vecget(route->before, ctx->index).depth;
 
         if (failed) {
             enter_error(ctx, depth, 0);
@@ -285,7 +285,7 @@ static void apply(pstrhttp_ctx_t *ctx, int rc) {
     case PSTRHTTP__STAGE_AFTER:
         if (failed && !ctx->errorRan) {
             enter_error(
-                ctx, vecget(route->afterDepth, ctx->index), ctx->index + 1
+                ctx, vecget(route->after, ctx->index).depth, ctx->index + 1
             );
         } else {
             /* A second failure goes straight to the default rendering,
@@ -369,21 +369,19 @@ static bool call(pstrhttp_ctx_t *ctx, pstrhttp_fn *fn) {
     return false;
 }
 
-/* Runs the next hook of `hooks`, skipping those deeper than the limit.
+/* Runs the next hook of `steps`, skipping those deeper than the limit.
    Returns 1 if parked, 0 after a step, -1 when the stage is over. */
-static int next_hook(
-    pstrhttp_ctx_t *ctx, vec(pstrhttp__hook) hooks, vec(size_t) depths
-) {
+static int next_hook(pstrhttp_ctx_t *ctx, vec(pstrhttp__step) steps) {
     pstrhttp__hook hook;
 
-    while (ctx->index < veclen(hooks)
-           && vecget(depths, ctx->index) > ctx->depthLimit)
+    while (ctx->index < veclen(steps)
+           && vecget(steps, ctx->index).depth > ctx->depthLimit)
         ctx->index++;
 
-    if (ctx->index >= veclen(hooks))
+    if (ctx->index >= veclen(steps))
         return -1;
 
-    hook = vecget(hooks, ctx->index);
+    hook = vecget(steps, ctx->index).hook;
     ctx->hookData = hook.data;
     return call(ctx, hook.fn) ? 1 : 0;
 }
@@ -516,6 +514,103 @@ static bool handler_stage(pstrhttp_ctx_t *ctx) {
     return false;
 }
 
+/* Hands a WebSocket handshake to the backend. Returns false if it can't
+   be, with an error response instead. */
+static bool upgrade(pstrhttp_ctx_t *ctx) {
+    pstrhttp_t *srv = ctx->srv;
+    const struct pstrhttp__backend *backend = ctx->backend;
+    int rc = pstrhttp__ws_headers(ctx);
+
+    if (rc) {
+        pstrhttp__fail_errno(ctx, rc);
+        pstrhttp__render_error(ctx);
+        return false;
+    }
+
+    /* `upgrade` may finish the exchange and recycle `ctx`. */
+    ctx->stage = PSTRHTTP__STAGE_DONE;
+    rc = backend->upgrade(ctx);
+    if (rc)
+        pstrhttp__log(
+            srv,
+            PSTRHTTP_LOG_ERROR,
+            "%s backend: upgrading failed: %s",
+            backend->name,
+            strerror(rc)
+        );
+    return true;
+}
+
+/* Replaces or converts what the backend can't send. */
+static void check_response(pstrhttp_ctx_t *ctx) {
+    unsigned caps = ctx->backend->caps;
+
+    /* Interim responses only exist as part of an upgrade. */
+    if (ctx->status < 200) {
+        pstrhttp_log(
+            ctx,
+            PSTRHTTP_LOG_ERROR,
+            "status %d can't be sent as a final response",
+            ctx->status
+        );
+        ctx->status = 500;
+        pstrhttp__body_reset(ctx);
+    }
+
+    /* A file body for a backend that can only send buffers. */
+    if (ctx->resFd >= 0 && !(caps & PSTRHTTP__CAP_FD)) {
+        int rc = pstrhttp__fd_to_body(ctx);
+
+        if (rc) {
+            pstrhttp_log(
+                ctx,
+                PSTRHTTP_LOG_ERROR,
+                "reading the response file: %s",
+                strerror(rc)
+            );
+            pstrhttp__fail_errno(ctx, rc);
+            pstrhttp_remove_header(ctx, "Content-Range");
+            pstrhttp__render_error(ctx);
+        }
+    }
+
+    if (ctx->streaming && !(caps & PSTRHTTP__CAP_STREAM)) {
+        pstrhttp_log(
+            ctx,
+            PSTRHTTP_LOG_ERROR,
+            "the %s backend can't stream responses",
+            ctx->backend->name
+        );
+        pstrhttp__fail_errno(ctx, ENOTSUP);
+        pstrhttp__render_error(ctx);
+    }
+}
+
+/* SEND: passes the response to the backend, which may finish the exchange
+   and recycle `ctx`. */
+static void send_stage(pstrhttp_ctx_t *ctx) {
+    pstrhttp_t *srv = ctx->srv;
+    const struct pstrhttp__backend *backend = ctx->backend;
+    int rc;
+
+    /* A WebSocket handshake, unless the 101 was replaced. */
+    if (ctx->ws && ctx->status == 101 && upgrade(ctx))
+        return;
+    pstrhttp__ws_discard(ctx);
+    check_response(ctx);
+
+    ctx->stage = PSTRHTTP__STAGE_DONE;
+    rc = backend->send(ctx);
+    if (rc)
+        pstrhttp__log(
+            srv,
+            PSTRHTTP_LOG_ERROR,
+            "%s backend: sending a response failed: %s",
+            backend->name,
+            strerror(rc)
+        );
+}
+
 /* Result of `run` on a worker: the backend's thread must continue. */
 #define RUN_YIELD (-1)
 
@@ -528,7 +623,7 @@ static int run(pstrhttp_ctx_t *ctx) {
     for (;;) {
         switch (ctx->stage) {
         case PSTRHTTP__STAGE_BEFORE:
-            rc = next_hook(ctx, route->before, route->beforeDepth);
+            rc = next_hook(ctx, route->before);
             if (rc > 0)
                 return PSTRHTTP__RUN_OK;
             if (rc < 0)
@@ -546,7 +641,7 @@ static int run(pstrhttp_ctx_t *ctx) {
             break;
 
         case PSTRHTTP__STAGE_ERROR:
-            rc = next_hook(ctx, route->error, route->errorDepth);
+            rc = next_hook(ctx, route->error);
             if (rc > 0)
                 return PSTRHTTP__RUN_OK;
             if (rc < 0) {
@@ -556,93 +651,18 @@ static int run(pstrhttp_ctx_t *ctx) {
             break;
 
         case PSTRHTTP__STAGE_AFTER:
-            rc = next_hook(ctx, route->after, route->afterDepth);
+            rc = next_hook(ctx, route->after);
             if (rc > 0)
                 return PSTRHTTP__RUN_OK;
             if (rc < 0)
                 ctx->stage = PSTRHTTP__STAGE_SEND;
             break;
 
-        case PSTRHTTP__STAGE_SEND: {
-            pstrhttp_t *srv = ctx->srv;
-            const struct pstrhttp__backend *backend = ctx->backend;
-
+        case PSTRHTTP__STAGE_SEND:
             if (ctx->onWorker)
                 return RUN_YIELD;
-
-            /* A WebSocket handshake, unless the 101 was replaced. */
-            if (ctx->ws && ctx->status == 101) {
-                rc = pstrhttp__ws_headers(ctx);
-                if (!rc) {
-                    ctx->stage = PSTRHTTP__STAGE_DONE;
-                    rc = backend->upgrade(ctx);
-                    if (rc)
-                        pstrhttp__log(
-                            srv,
-                            PSTRHTTP_LOG_ERROR,
-                            "%s backend: upgrading failed: %s",
-                            backend->name,
-                            strerror(rc)
-                        );
-                    return PSTRHTTP__RUN_OK;
-                }
-                pstrhttp__fail_errno(ctx, rc);
-                pstrhttp__render_error(ctx);
-            }
-            pstrhttp__ws_discard(ctx);
-
-            /* Interim responses only exist as part of an upgrade. */
-            if (ctx->status < 200) {
-                pstrhttp_log(
-                    ctx,
-                    PSTRHTTP_LOG_ERROR,
-                    "status %d can't be sent as a final response",
-                    ctx->status
-                );
-                ctx->status = 500;
-                pstrhttp__body_reset(ctx);
-            }
-
-            /* A file body for a backend that can only send buffers. */
-            if (ctx->resFd >= 0 && !(backend->caps & PSTRHTTP__CAP_FD)) {
-                rc = pstrhttp__fd_to_body(ctx);
-                if (rc) {
-                    pstrhttp_log(
-                        ctx,
-                        PSTRHTTP_LOG_ERROR,
-                        "reading the response file: %s",
-                        strerror(rc)
-                    );
-                    pstrhttp__fail_errno(ctx, rc);
-                    pstrhttp_remove_header(ctx, "Content-Range");
-                    pstrhttp__render_error(ctx);
-                }
-            }
-
-            if (ctx->streaming && !(backend->caps & PSTRHTTP__CAP_STREAM)) {
-                pstrhttp_log(
-                    ctx,
-                    PSTRHTTP_LOG_ERROR,
-                    "the %s backend can't stream responses",
-                    backend->name
-                );
-                pstrhttp__fail_errno(ctx, ENOTSUP);
-                pstrhttp__render_error(ctx);
-            }
-
-            /* `send` may finish the exchange and recycle `ctx`. */
-            ctx->stage = PSTRHTTP__STAGE_DONE;
-            rc = backend->send(ctx);
-            if (rc)
-                pstrhttp__log(
-                    srv,
-                    PSTRHTTP_LOG_ERROR,
-                    "%s backend: sending a response failed: %s",
-                    backend->name,
-                    strerror(rc)
-                );
+            send_stage(ctx);
             return PSTRHTTP__RUN_OK;
-        }
 
         default:
             return PSTRHTTP__RUN_OK;

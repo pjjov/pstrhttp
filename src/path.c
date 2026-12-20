@@ -113,64 +113,73 @@ int pstrhttp__pattern_check(
     return 0;
 }
 
+/* Decodes the segment at `*in` into `out`, and moves `*in` to its end.
+   Returns the decoded length, or -1. */
+static ptrdiff_t decode_segment(char *out, const char **in, const char *end) {
+    const char *r = *in;
+    size_t w = 0;
+
+    while (r < end && *r != '/') {
+        int c = (unsigned char)*r;
+        size_t used = 1;
+
+        if (c == '%') {
+            c = pstrhttp__unescape(r, (size_t)(end - r));
+            used = 3;
+        }
+        if (c <= 0 || c == '/')
+            return -1;
+        out[w++] = (char)c;
+        r += used;
+    }
+    *in = r;
+    return (ptrdiff_t)w;
+}
+
 int pstrhttp__path_normalize(
     char *out, size_t *outLength, const char *target, size_t length
 ) {
-    size_t r = 0, w = 0;
+    const char *r = target, *end = target + length;
+    size_t w = 0;
 
     if (length == 0 || target[0] != '/')
         return EINVAL;
 
     /* The path ends at the query or fragment. */
-    for (size_t i = 0; i < length; i++) {
-        if (target[i] == '?' || target[i] == '#') {
-            length = i;
-            break;
-        }
+    for (const char *p = target; p < end; p++) {
+        if (*p == '?' || *p == '#')
+            end = p;
     }
 
     /* Each segment is written as "/" plus its decoded bytes. Decoding
-       never grows it, so `w <= r` holds and `out` needs `length + 1`. */
-    while (r < length) {
-        size_t mark = w, start;
+       never grows it, so the output stays behind the input and `out`
+       needs `length + 1`. */
+    for (;;) {
+        char *segment;
+        ptrdiff_t n;
 
-        while (r < length && target[r] == '/')
+        while (r < end && *r == '/')
             r++;
-        if (r == length)
+        if (r == end)
             break;
 
-        out[w++] = '/';
-        start = w;
+        out[w] = '/';
+        segment = out + w + 1;
+        n = decode_segment(segment, &r, end);
+        if (n < 0)
+            return EINVAL;
 
-        while (r < length && target[r] != '/') {
-            char c = target[r++];
-
-            if (c == '%') {
-                int byte = pstrhttp__unescape(target + r - 1, length - r + 1);
-
-                if (byte <= 0 || byte == '/')
-                    return EINVAL;
-                c = (char)byte;
-                r += 2;
-            } else if (c == '\0') {
-                return EINVAL;
-            }
-
-            out[w++] = c;
-        }
-
-        if (w - start == 1 && out[start] == '.') {
-            w = mark;
-        } else if (
-            w - start == 2 && out[start] == '.' && out[start + 1] == '.'
-        ) {
-            w = mark;
+        if (n == 1 && segment[0] == '.')
+            continue;
+        if (n == 2 && segment[0] == '.' && segment[1] == '.') {
+            /* Back to the slash before the last segment. */
             if (w == 0)
                 return EINVAL;
-            while (out[w - 1] != '/')
-                w--;
-            w--;
+            while (out[--w] != '/')
+                ;
+            continue;
         }
+        w += 1 + (size_t)n;
     }
 
     if (w == 0)

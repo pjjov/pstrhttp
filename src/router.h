@@ -17,6 +17,14 @@
 /** A node of the trie, see router.c. */
 struct pstrhttp__rnode;
 
+/** A hook of a route and the depth of its node (root = 0), so a failure or
+    `PSTRHTTP_END` only runs ERROR and AFTER hooks of the nodes the request
+    reached. */
+typedef struct pstrhttp__step {
+    pstrhttp__hook hook;
+    size_t depth;
+} pstrhttp__step;
+
 /** A route as the router sees it, built once the tree is complete. */
 struct pstrhttp__route {
     const pstrhttp_node_t *node; /** NULL for unmatched requests */
@@ -24,16 +32,9 @@ struct pstrhttp__route {
 
     /* Hooks of the node and its ancestors: before root to leaf, after
        and error leaf to root. */
-    vec(pstrhttp__hook) before;
-    vec(pstrhttp__hook) after;
-    vec(pstrhttp__hook) error;
-
-    /* Depth of the node of each hook above (root = 0), so a failure or
-       `PSTRHTTP_END` only runs ERROR and AFTER hooks of the nodes the
-       request reached. */
-    vec(size_t) beforeDepth;
-    vec(size_t) afterDepth;
-    vec(size_t) errorDepth;
+    vec(pstrhttp__step) before;
+    vec(pstrhttp__step) after;
+    vec(pstrhttp__step) error;
 
     /** Values of the node and its ancestors, the nearest one winning. */
     dict(pstrhttp__key, void *) values;

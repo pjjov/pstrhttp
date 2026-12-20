@@ -185,112 +185,127 @@ static void connection_options(
     }
 }
 
+/** What the header fields said besides the request. */
+struct fields {
+    size_t host, hosts; /** Index of the `Host` field, and how many */
+    bool closes, keeps; /** `Connection` options */
+};
+
+/* Splits `name: value` and checks the characters of both. */
+static bool split_field(
+    const char *line, size_t length, pstring_t *name, pstring_t *value
+) {
+    const char *start, *stop = line + length;
+    size_t n = 0;
+
+    /* The colon comes right after the name: this refuses folded lines,
+       which start with whitespace, too. */
+    while (n < length && pstrhttp__is_tchar(line[n]))
+        n++;
+    if (!n || n == length || line[n] != ':')
+        return false;
+
+    start = line + n + 1;
+    pstrhttp__trim(&start, &stop);
+    *name = pstrhttp__slice(line, n);
+    *value = pstrhttp__slice(start, (size_t)(stop - start));
+    return pstrhttp__is_value(start, (size_t)(stop - start));
+}
+
+/* Handles the fields that frame the request or steer the connection.
+   Returns 0 or a status. */
+static int special_field(
+    struct pstrhttp__h1_request *req,
+    struct fields *f,
+    const pstring_t *name,
+    const pstring_t *value
+) {
+    const char *v = pstrbuf(value);
+    size_t n = pstrlen(value);
+
+    if (pstrhttp__casecmp(name, "host", 4)) {
+        if (f->hosts++ || !host_valid(v, n))
+            return 400;
+        f->host = req->count;
+    } else if (pstrhttp__casecmp(name, "content-length", 14)) {
+        uint64_t length;
+
+        if (!pstrhttp__number(v, n, &length)
+            || (req->hasLength && length != req->length))
+            return 400;
+        req->hasLength = true;
+        req->length = length;
+    } else if (pstrhttp__casecmp(name, "transfer-encoding", 17)) {
+        /* HTTP/1.0 has no codings: whoever sent this may see the end of
+           the request elsewhere. */
+        if (req->chunked || !req->minor)
+            return 400;
+        if (!pstrhttp__same(v, n, "chunked"))
+            return 501;
+        req->chunked = true;
+    } else if (pstrhttp__casecmp(name, "connection", 10)) {
+        connection_options(v, n, &f->closes, &f->keeps);
+    } else if (pstrhttp__casecmp(name, "expect", 6) && req->minor) {
+        if (!pstrhttp__same(v, n, "100-continue"))
+            return 417;
+        req->expect = true;
+    }
+    return 0;
+}
+
+/* Returns the length of the line at `line`, without its CRLF, or -1. The
+   scan found well-formed lines; this doesn't rely on it. */
+static ptrdiff_t line_length(const char *line, const char *end) {
+    const char *cr = memchr(line, '\r', (size_t)(end - line));
+    return cr && cr + 1 < end && cr[1] == '\n' ? cr - line : -1;
+}
+
 int pstrhttp__h1_parse(
     struct pstrhttp__h1_request *req, char *head, size_t length
 ) {
-    pstring_t authority;
+    pstring_t authority = pstrhttp__slice(head, 0);
     char *line = head, *end = head + length;
-    size_t host = 0, hosts = 0;
-    bool first = true, closes = false, keeps = false, absolute = false;
+    struct fields f = { 0 };
+    ptrdiff_t n;
+    int rc;
 
     req->count = 0;
     req->minor = 0;
     req->expect = req->chunked = req->hasLength = false;
     req->length = 0;
-    authority = pstrhttp__slice(head, 0);
 
-    for (;;) {
-        char *cr = memchr(line, '\r', (size_t)(end - line));
-        size_t n, nameLength, start, stop;
-        char *value;
+    if ((n = line_length(line, end)) < 0)
+        return 400;
+    if ((rc = request_line(req, line, (size_t)n, &authority)))
+        return rc;
 
-        /* The scan found well-formed lines; don't rely on it. */
-        if (!cr || cr + 1 == end || cr[1] != '\n')
+    while ((n = line_length(line += n + 2, end)) > 0) {
+        pstring_t name, value;
+
+        if (!split_field(line, (size_t)n, &name, &value))
             return 400;
-        n = (size_t)(cr - line);
+        if ((rc = special_field(req, &f, &name, &value)))
+            return rc;
 
-        if (first) {
-            int rc = request_line(req, line, n, &authority);
-
-            if (rc)
-                return rc;
-            absolute = pstrlen(&authority) > 0;
-            first = false;
-            line = cr + 2;
+        /* HTTP/1.0 has no upgrades. */
+        if (!req->minor && pstrhttp__casecmp(&name, "upgrade", 7))
             continue;
-        }
-        if (!n) {
-            if (cr + 2 != end)
-                return 400;
-            break;
-        }
-
-        /* A name right before the colon: this refuses folded lines,
-           which start with whitespace, too. */
-        for (nameLength = 0; nameLength < n; nameLength++) {
-            if (!pstrhttp__is_tchar(line[nameLength]))
-                break;
-        }
-        if (!nameLength || nameLength == n || line[nameLength] != ':')
-            return 400;
-
-        start = nameLength + 1;
-        stop = n;
-        while (start < stop && pstrhttp__is_space(line[start]))
-            start++;
-        while (stop > start && pstrhttp__is_space(line[stop - 1]))
-            stop--;
-        for (size_t i = start; i < stop; i++) {
-            if (!pstrhttp__is_text(line[i]))
-                return 400;
-        }
-        value = line + start;
-        n = stop - start;
-
-        if (pstrhttp__same(line, nameLength, "host")) {
-            if (hosts++ || !host_valid(value, n))
-                return 400;
-            host = req->count;
-        } else if (pstrhttp__same(line, nameLength, "content-length")) {
-            uint64_t v;
-
-            if (!pstrhttp__number(value, n, &v)
-                || (req->hasLength && v != req->length))
-                return 400;
-            req->hasLength = true;
-            req->length = v;
-        } else if (pstrhttp__same(line, nameLength, "transfer-encoding")) {
-            /* HTTP/1.0 has no codings: whoever sent this may see the
-               end of the request elsewhere. */
-            if (req->chunked || !req->minor)
-                return 400;
-            if (!pstrhttp__same(value, n, "chunked"))
-                return 501;
-            req->chunked = true;
-        } else if (pstrhttp__same(line, nameLength, "connection")) {
-            connection_options(value, n, &closes, &keeps);
-        } else if (pstrhttp__same(line, nameLength, "expect") && req->minor) {
-            if (!pstrhttp__same(value, n, "100-continue"))
-                return 417;
-            req->expect = true;
-        }
-
-        if (req->minor || !pstrhttp__same(line, nameLength, "upgrade")) {
-            if (req->count == PSTRHTTP__H1_HEADERS_MAX)
-                return 431;
-            req->names[req->count] = pstrhttp__slice(line, nameLength);
-            req->values[req->count] = pstrhttp__slice(value, n);
-            req->count++;
-        }
-        line = cr + 2;
+        if (req->count == PSTRHTTP__H1_HEADERS_MAX)
+            return 431;
+        req->names[req->count] = name;
+        req->values[req->count] = value;
+        req->count++;
     }
 
-    if ((req->minor && !hosts) || (req->chunked && req->hasLength))
+    /* The empty line must be the last one. */
+    if (n < 0 || line + 2 != end)
         return 400;
-    if (absolute && hosts)
-        req->values[host] = authority;
+    if ((req->minor && !f.hosts) || (req->chunked && req->hasLength))
+        return 400;
+    if (pstrlen(&authority) && f.hosts)
+        req->values[f.host] = authority;
 
-    req->keepAlive = !closes && (req->minor || keeps);
+    req->keepAlive = !f.closes && (req->minor || f.keeps);
     return PSTRHTTP__H1_DONE;
 }
 

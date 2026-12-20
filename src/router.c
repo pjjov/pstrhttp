@@ -82,21 +82,37 @@ static const pstrhttp_node_t **chain_of(
 }
 
 static int append_hooks(
-    vec(pstrhttp__hook) dst,
-    vec(size_t) depths,
-    vec(pstrhttp__hook) src,
+    vec(pstrhttp__step) dst,
+    const pstrhttp_node_t *node,
+    int phase,
     size_t depth
 ) {
-    if (!src)
+    if (!node->hooks[phase])
         return 0;
 
-    for (size_t i = 0; i < veclen(src); i++) {
-        if (vecpush1(depths, depth))
+    VECFOREACH(node->hooks[phase], hook) {
+        pstrhttp__step step = { *hook, depth };
+
+        if (vecpush(dst, &step, 1))
             return ENOMEM;
     }
-    return vecappend(dst, src) ? ENOMEM : 0;
+    return 0;
 }
 
+static int append_values(
+    struct pstrhttp__route *route, const pstrhttp_node_t *node
+) {
+    if (!node->values)
+        return 0;
+
+    VECFOREACH(node->values, it) {
+        if (dictset(route->values, &it->key, &it->value))
+            return ENOMEM;
+    }
+    return 0;
+}
+
+/* Collects hooks, values and settings of the nodes on the way to a route. */
 static int flatten(
     pstrhttp_t *srv,
     struct pstrhttp__route *route,
@@ -105,63 +121,33 @@ static int flatten(
 ) {
     allocator_t *arena = pstrhttp__arena(srv);
 
-    route->before = vecnew(pstrhttp__hook, arena);
-    route->after = vecnew(pstrhttp__hook, arena);
-    route->error = vecnew(pstrhttp__hook, arena);
+    route->before = vecnew(pstrhttp__step, arena);
+    route->after = vecnew(pstrhttp__step, arena);
+    route->error = vecnew(pstrhttp__step, arena);
     route->values = dictnew(
         pstrhttp__key, void *, iter_hash_ptr, iter_eq_ptr, arena
     );
     route->params = vecnew(pstring_t, arena);
-    route->beforeDepth = vecnew(size_t, arena);
-    route->afterDepth = vecnew(size_t, arena);
-    route->errorDepth = vecnew(size_t, arena);
     if (!route->before || !route->after || !route->error || !route->values
-        || !route->params || !route->beforeDepth || !route->afterDepth
-        || !route->errorDepth)
+        || !route->params)
         return ENOMEM;
 
     route->bodyLimit = srv->opt.limits.maxBody ? srv->opt.limits.maxBody
                                                : PSTRHTTP__DEFAULT_MAX_BODY;
 
     for (size_t i = 0; i < depth; i++) {
-        const pstrhttp_node_t *n = chain[i];
-
-        if (n->hasBodyLimit)
-            route->bodyLimit = n->bodyLimit;
-
-        if (append_hooks(
-                route->before,
-                route->beforeDepth,
-                n->hooks[PSTRHTTP_PHASE_BEFORE],
-                i
-            ))
+        if (chain[i]->hasBodyLimit)
+            route->bodyLimit = chain[i]->bodyLimit;
+        if (append_hooks(route->before, chain[i], PSTRHTTP_PHASE_BEFORE, i)
+            || append_values(route, chain[i]))
             return ENOMEM;
-
-        if (n->values) {
-            VECFOREACH(n->values, it) {
-                if (dictset(route->values, &it->key, &it->value))
-                    return ENOMEM;
-            }
-        }
     }
 
     /* AFTER and ERROR run from the leaf up; hooks of one node keep the
        order they were added in. */
     for (size_t i = depth; i-- > 0;) {
-        const pstrhttp_node_t *n = chain[i];
-
-        if (append_hooks(
-                route->after,
-                route->afterDepth,
-                n->hooks[PSTRHTTP_PHASE_AFTER],
-                i
-            )
-            || append_hooks(
-                route->error,
-                route->errorDepth,
-                n->hooks[PSTRHTTP_PHASE_ERROR],
-                i
-            ))
+        if (append_hooks(route->after, chain[i], PSTRHTTP_PHASE_AFTER, i)
+            || append_hooks(route->error, chain[i], PSTRHTTP_PHASE_ERROR, i))
             return ENOMEM;
     }
 
