@@ -41,8 +41,9 @@ struct pstrhttp__rnode;
 /** Default limit of buffered request bodies. */
 #define PSTRHTTP__DEFAULT_MAX_BODY ((size_t)1 << 20)
 
-/** Idle contexts kept for reuse, and the arena size above which a
-    context's arena is released instead of kept. */
+/** Idle contexts kept for reuse in each shard of the pool, and the arena
+    size above which a context's arena is released instead of kept. */
+#define PSTRHTTP__POOL_SHARDS 8
 #define PSTRHTTP__POOL_MAX 64
 #define PSTRHTTP__POOL_ARENA_MAX ((size_t)64 << 10)
 
@@ -157,6 +158,16 @@ enum pstrhttp__state {
     PSTRHTTP__STOPPED,
 };
 
+/** A shard of the context pool. */
+union pstrhttp__pool {
+    struct {
+        pf_mtx_t lock;
+        pstrhttp_ctx_t *first;
+        size_t size;
+    } s;
+    char pad[128]; /** Keeps shards out of each other's cache lines */
+};
+
 struct pstrhttp_t {
     struct pstrhttp_opt opt; /** Copy; strings still belong to the user */
     allocator_t *allocator;
@@ -182,12 +193,14 @@ struct pstrhttp_t {
     const struct pstrhttp__backend *backend;
     void *backendData;
 
-    /* Idle contexts, see ctx.c, and cancelled exchanges still waiting
-       for `pstrhttp_resume` (`orphans`), which `close` waits for. */
-    pf_mtx_t poolLock;
+    /** Idle contexts, see ctx.c. */
+    union pstrhttp__pool pool[PSTRHTTP__POOL_SHARDS];
+    size_t poolShards; /** Initialized ones */
+
+    /* Cancelled exchanges still waiting for `pstrhttp_resume`, which
+       `close` waits for. */
+    pf_mtx_t orphanLock;
     pf_cnd_t orphanCond;
-    pstrhttp_ctx_t *pool;
-    size_t poolSize;
     size_t orphans;
 
     /* Worker pool (worker.c), only with `opt.workers > 0`. */
@@ -453,6 +466,9 @@ int pstrhttp__path_normalize(
 );
 
 /* Contexts (ctx.c) */
+
+/** Prepares the context pool. Returns 0 or ENOMEM. */
+int pstrhttp__pool_init(pstrhttp_t *srv);
 
 /** Frees the idle contexts of a server. */
 void pstrhttp__pool_free(pstrhttp_t *srv);

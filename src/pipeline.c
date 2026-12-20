@@ -189,18 +189,18 @@ bool pstrhttp__exchange_cancel(pstrhttp_ctx_t *ctx) {
     PF_ATOMIC_STORE(&ctx->aborted, 1);
 
     /* Counted first: the resume may come as soon as the state changes. */
-    pf_mtx_lock(&srv->poolLock);
+    pf_mtx_lock(&srv->orphanLock);
     srv->orphans++;
-    pf_mtx_unlock(&srv->poolLock);
+    pf_mtx_unlock(&srv->orphanLock);
 
     if (PF_ATOMIC_COMPARE_EXCHANGE_STRONG(
             &ctx->suspend, &expected, PSTRHTTP__SUSP_CANCELLED
         ))
         return true;
 
-    pf_mtx_lock(&srv->poolLock);
+    pf_mtx_lock(&srv->orphanLock);
     srv->orphans--;
-    pf_mtx_unlock(&srv->poolLock);
+    pf_mtx_unlock(&srv->orphanLock);
     return false;
 }
 

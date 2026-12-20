@@ -13,6 +13,7 @@
 #include "multipart.h"
 
 #include <cpolyfill/io.h>
+#include <cpolyfill/stdc.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -36,16 +37,38 @@ static void ctx_destroy(pstrhttp_t *srv, pstrhttp_ctx_t *ctx) {
     pstrhttp__free(srv, ctx, sizeof(*ctx));
 }
 
+/* The pool is split into shards, and every thread sticks to one, so I/O
+   threads rarely wait for each other. Contexts are all alike: one goes back
+   to the shard of the thread that releases it, wherever it came from. */
+static union pstrhttp__pool *pool_shard(pstrhttp_t *srv) {
+    static PF_ATOMIC(unsigned) threads;
+    static PF_THREAD_LOCAL unsigned mine; /* Plus one, 0 until known */
+
+    if (!mine)
+        mine = PF_ATOMIC_FETCH_ADD(&threads, 1) % PSTRHTTP__POOL_SHARDS + 1;
+    return &srv->pool[mine - 1];
+}
+
+int pstrhttp__pool_init(pstrhttp_t *srv) {
+    for (; srv->poolShards < PSTRHTTP__POOL_SHARDS; srv->poolShards++) {
+        if (pf_mtx_init(&srv->pool[srv->poolShards].s.lock, pf_mtx_plain)
+            != pf_thrd_success)
+            return ENOMEM;
+    }
+    return 0;
+}
+
 static pstrhttp_ctx_t *ctx_get(pstrhttp_t *srv) {
+    union pstrhttp__pool *pool = pool_shard(srv);
     pstrhttp_ctx_t *ctx;
 
-    pf_mtx_lock(&srv->poolLock);
-    ctx = srv->pool;
+    pf_mtx_lock(&pool->s.lock);
+    ctx = pool->s.first;
     if (ctx) {
-        srv->pool = ctx->nextFree;
-        srv->poolSize--;
+        pool->s.first = ctx->nextFree;
+        pool->s.size--;
     }
-    pf_mtx_unlock(&srv->poolLock);
+    pf_mtx_unlock(&pool->s.lock);
 
     if (!ctx) {
         ctx = pstrhttp__alloc(srv, sizeof(*ctx));
@@ -54,8 +77,7 @@ static pstrhttp_ctx_t *ctx_get(pstrhttp_t *srv) {
         arena_allocator_init(&ctx->arena, srv->allocator);
     } else {
         /* Everything but the arena starts zeroed again. */
-        arena_allocator_t arena;
-        memcpy(&arena, &ctx->arena, sizeof(arena));
+        arena_allocator_t arena = ctx->arena;
         memset(ctx, 0, sizeof(*ctx));
         memcpy(&ctx->arena, &arena, sizeof(arena));
     }
@@ -68,6 +90,7 @@ static pstrhttp_ctx_t *ctx_get(pstrhttp_t *srv) {
 
 static void ctx_put(pstrhttp_ctx_t *ctx) {
     pstrhttp_t *srv = ctx->srv;
+    union pstrhttp__pool *pool = pool_shard(srv);
 
     if (ctx->resFd >= 0)
         pf_close(ctx->resFd);
@@ -83,28 +106,30 @@ static void ctx_put(pstrhttp_ctx_t *ctx) {
         deallocate_all(pstrhttp__ctx_arena(ctx));
     }
 
-    pf_mtx_lock(&srv->poolLock);
-    if (srv->poolSize < PSTRHTTP__POOL_MAX) {
-        ctx->nextFree = srv->pool;
-        srv->pool = ctx;
-        srv->poolSize++;
+    pf_mtx_lock(&pool->s.lock);
+    if (pool->s.size < PSTRHTTP__POOL_MAX) {
+        ctx->nextFree = pool->s.first;
+        pool->s.first = ctx;
+        pool->s.size++;
         ctx = NULL;
     }
-    pf_mtx_unlock(&srv->poolLock);
+    pf_mtx_unlock(&pool->s.lock);
 
     if (ctx)
         ctx_destroy(srv, ctx);
 }
 
 void pstrhttp__pool_free(pstrhttp_t *srv) {
-    pstrhttp_ctx_t *ctx = srv->pool, *next;
+    while (srv->poolShards) {
+        union pstrhttp__pool *pool = &srv->pool[--srv->poolShards];
+        pstrhttp_ctx_t *ctx = pool->s.first, *next;
 
-    for (; ctx; ctx = next) {
-        next = ctx->nextFree;
-        ctx_destroy(srv, ctx);
+        for (; ctx; ctx = next) {
+            next = ctx->nextFree;
+            ctx_destroy(srv, ctx);
+        }
+        pf_mtx_destroy(&pool->s.lock);
     }
-    srv->pool = NULL;
-    srv->poolSize = 0;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -360,9 +385,9 @@ void pstrhttp__exchange_done(pstrhttp_ctx_t *ctx) {
 }
 
 void pstrhttp__orphan_add(pstrhttp_t *srv) {
-    pf_mtx_lock(&srv->poolLock);
+    pf_mtx_lock(&srv->orphanLock);
     srv->orphans++;
-    pf_mtx_unlock(&srv->poolLock);
+    pf_mtx_unlock(&srv->orphanLock);
 }
 
 void pstrhttp__orphan_done(pstrhttp_ctx_t *ctx) {
@@ -373,17 +398,17 @@ void pstrhttp__orphan_done(pstrhttp_ctx_t *ctx) {
     else
         ctx_put(ctx);
 
-    pf_mtx_lock(&srv->poolLock);
+    pf_mtx_lock(&srv->orphanLock);
     if (--srv->orphans == 0)
         pf_cnd_broadcast(&srv->orphanCond);
-    pf_mtx_unlock(&srv->poolLock);
+    pf_mtx_unlock(&srv->orphanLock);
 }
 
 void pstrhttp__orphans_wait(pstrhttp_t *srv) {
-    pf_mtx_lock(&srv->poolLock);
+    pf_mtx_lock(&srv->orphanLock);
     while (srv->orphans)
-        pf_cnd_wait(&srv->orphanCond, &srv->poolLock);
-    pf_mtx_unlock(&srv->poolLock);
+        pf_cnd_wait(&srv->orphanCond, &srv->orphanLock);
+    pf_mtx_unlock(&srv->orphanLock);
 }
 
 /* ------------------------------------------------------------------------ */

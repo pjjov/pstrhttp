@@ -159,12 +159,12 @@ int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
     if (!srv)
         return ENOMEM;
 
-    if (pf_mtx_init(&srv->poolLock, pf_mtx_plain) != pf_thrd_success) {
+    if (pf_mtx_init(&srv->orphanLock, pf_mtx_plain) != pf_thrd_success) {
         deallocate(allocator, srv, sizeof(*srv));
         return ENOMEM;
     }
     if (pf_cnd_init(&srv->orphanCond) != pf_thrd_success) {
-        pf_mtx_destroy(&srv->poolLock);
+        pf_mtx_destroy(&srv->orphanLock);
         deallocate(allocator, srv, sizeof(*srv));
         return ENOMEM;
     }
@@ -178,7 +178,7 @@ int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
     pstrhttp__tree_init(srv);
 
     srv->nodes = vecnew(pstrhttp_node_t *, pstrhttp__arena(srv));
-    if (!srv->nodes) {
+    if (!srv->nodes || pstrhttp__pool_init(srv)) {
         pstrhttp__destroy(srv);
         return ENOMEM;
     }
@@ -228,7 +228,7 @@ void pstrhttp__destroy(pstrhttp_t *srv) {
     pstrhttp__workers_stop(srv);
     pstrhttp__pool_free(srv);
     pf_cnd_destroy(&srv->orphanCond);
-    pf_mtx_destroy(&srv->poolLock);
+    pf_mtx_destroy(&srv->orphanLock);
     pstrhttp__tree_free(srv);
     arena_allocator_free(&srv->arena);
     deallocate(allocator, srv, sizeof(*srv));

@@ -602,6 +602,7 @@ static int test_pool_reuse(int seed, int i) {
     struct setup s = { 0 };
     struct pstrhttp_response res;
     pstrhttp_t *srv = setup(&s);
+    size_t pooled = 0;
     (void)seed, (void)i;
 
     for (int n = 0; n < 200; n++) {
@@ -609,7 +610,9 @@ static int test_pool_reuse(int seed, int i) {
         PF_ASSERT_ALWAYS_EQ(res.status, 200);
         pstrhttp_response_free(&res);
     }
-    PF_ASSERT_ALWAYS_EQ(srv->poolSize, 1);
+    for (size_t k = 0; k < PSTRHTTP__POOL_SHARDS; k++)
+        pooled += srv->pool[k].s.size;
+    PF_ASSERT_ALWAYS_EQ(pooled, 1);
 
     test_free(srv);
     return PF_TEST_PASS;
