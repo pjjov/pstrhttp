@@ -651,30 +651,37 @@ static bool step_upgrade(struct pstrhttp__conn *c) {
 /* Connections                                                              */
 /* ------------------------------------------------------------------------ */
 
+/* Waits for a request head, or for the rest of one. */
+static void arm_head(struct pstrhttp__conn *c) {
+    pstrhttp_t *srv = server(c);
+    bool idle = !pstrhttp__left(&c->in);
+
+    if (idle) {
+        /* Keep little memory. */
+        c->in.pos = c->in.length = 0;
+        if (c->in.capacity > BUFFER_MIN)
+            buffer_free(srv, &c->in);
+        if (c->out.capacity > BUFFER_MIN)
+            buffer_free(srv, &c->out);
+        if (c->extra.capacity > BUFFER_MIN && !c->partial)
+            buffer_free(srv, &c->extra);
+    }
+    if (!idle || c->fresh || c->partial) {
+        if (c->timer != PSTRHTTP__T_HEAD) /* For the whole head */
+            timer_restart(c, PSTRHTTP__T_HEAD);
+    } else if (c->timer != PSTRHTTP__T_IDLE) {
+        timer_restart(c, PSTRHTTP__T_IDLE);
+    }
+}
+
 /* Registers for what the state waits for, and sets its timer. */
 static void arm(struct pstrhttp__conn *c) {
     unsigned events = 0;
-    pstrhttp_t *srv = server(c);
 
     switch (c->state) {
     case PSTRHTTP__CONN_HEAD:
         events = PF_POLL_IN;
-        if (!pstrhttp__left(&c->in)) {
-            /* Idle: keep little memory. */
-            c->in.pos = c->in.length = 0;
-            if (c->in.capacity > BUFFER_MIN)
-                buffer_free(srv, &c->in);
-            if (c->out.capacity > BUFFER_MIN)
-                buffer_free(srv, &c->out);
-            if (c->extra.capacity > BUFFER_MIN && !c->partial)
-                buffer_free(srv, &c->extra);
-        }
-        if (pstrhttp__left(&c->in) || c->fresh || c->partial) {
-            if (c->timer != PSTRHTTP__T_HEAD) /* For the whole head */
-                timer_restart(c, PSTRHTTP__T_HEAD);
-        } else if (c->timer != PSTRHTTP__T_IDLE) {
-            timer_restart(c, PSTRHTTP__T_IDLE);
-        }
+        arm_head(c);
         break;
 
     case PSTRHTTP__CONN_BODY:

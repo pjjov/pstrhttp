@@ -145,45 +145,45 @@ static void apply_address(pstrhttp_ctx_t *ctx, const char *p, const char *end) {
         ctx->remoteAddr = pstrhttp__slice(p, (size_t)(end - p));
 }
 
+/* Takes the next `;`-separated pair, skipping separators in quoted
+   strings, and moves `*p` past it. */
+static pstring_t next_pair(const char **p, const char *end) {
+    const char *start = *p, *it = *p, *stop;
+    bool quoted = false;
+
+    for (; it < end && (quoted || *it != ';'); it++) {
+        if (quoted && *it == '\\' && it + 1 < end)
+            it++;
+        else if (*it == '"')
+            quoted = !quoted;
+    }
+    stop = it;
+    *p = it < end ? it + 1 : end;
+    return pstrhttp__slice(start, (size_t)(stop - start));
+}
+
 static void use_forwarded(pstrhttp_ctx_t *ctx, const pstring_t *header) {
     const char *p = pstrbuf(header), *end = p + pstrlen(header);
 
     last_item(&p, &end, ',');
-
-    /* Pairs separated by `;`, outside quoted strings. */
     while (p < end) {
-        const char *pair = p, *pairEnd, *eq;
-        bool quoted = false;
+        pstring_t pair = next_pair(&p, end);
+        const char *name = pstrbuf(&pair), *value, *nameEnd;
+        const char *valueEnd = name + pstrlen(&pair);
 
-        while (p < end && (quoted || *p != ';')) {
-            if (quoted && *p == '\\' && p + 1 < end)
-                p++;
-            else if (*p == '"')
-                quoted = !quoted;
-            p++;
-        }
-        pairEnd = p;
-        if (p < end)
-            p++;
-
-        pstrhttp__trim(&pair, &pairEnd);
-        eq = memchr(pair, '=', (size_t)(pairEnd - pair));
-        if (!eq)
+        nameEnd = memchr(name, '=', pstrlen(&pair));
+        if (!nameEnd)
             continue;
+        value = nameEnd + 1;
 
-        {
-            const char *name = pair, *nameEnd = eq;
-            const char *value = eq + 1, *valueEnd = pairEnd;
-
-            pstrhttp__trim(&name, &nameEnd);
-            pstrhttp__trim(&value, &valueEnd);
-            if (!unquote(&value, &valueEnd))
-                continue;
-            if (pstrhttp__same(name, (size_t)(nameEnd - name), "for"))
-                apply_address(ctx, value, valueEnd);
-            else if (pstrhttp__same(name, (size_t)(nameEnd - name), "proto"))
-                apply_proto(ctx, value, valueEnd);
-        }
+        pstrhttp__trim(&name, &nameEnd);
+        pstrhttp__trim(&value, &valueEnd);
+        if (!unquote(&value, &valueEnd))
+            continue;
+        if (pstrhttp__same(name, (size_t)(nameEnd - name), "for"))
+            apply_address(ctx, value, valueEnd);
+        else if (pstrhttp__same(name, (size_t)(nameEnd - name), "proto"))
+            apply_proto(ctx, value, valueEnd);
     }
 }
 

@@ -217,13 +217,43 @@ static int copy_value(
     return 0;
 }
 
+static int copy_origins(
+    pstrhttp_node_t *node,
+    const char *call,
+    const char *const *origins,
+    struct pstrhttp__cors *c
+) {
+    pstrhttp_t *srv = node->srv;
+    size_t count = 0;
+
+    while (origins[count])
+        count++;
+    c->origins = allocate(pstrhttp__arena(srv), count * sizeof(pstring_t));
+    if (!c->origins)
+        return pstrhttp__fail_at(node, ENOMEM, call, "out of memory");
+
+    for (size_t i = 0; i < count; i++) {
+        const char *o = origins[i];
+        size_t length = strlen(o);
+
+        if (length == 0 || !pstrhttp__is_value(o, length))
+            return pstrhttp__fail_at(node, EINVAL, call, "invalid origin");
+        if (strcmp(o, "*") == 0)
+            c->anyOrigin = true;
+        else if (
+            pstrhttp__strdup(srv, &c->origins[c->originCount++], o, length)
+        )
+            return pstrhttp__fail_at(node, ENOMEM, call, "out of memory");
+    }
+    return 0;
+}
+
 PSTR_API int pstrhttp_use_cors(
     pstrhttp_node_t *node, const struct pstrhttp_cors *options
 ) {
     static const char call[] = "pstrhttp_use_cors";
     pstrhttp_t *srv = pstrhttp__usable(node, call);
     struct pstrhttp__cors *c;
-    size_t count = 0;
     int rc;
 
     if (!srv)
@@ -231,28 +261,11 @@ PSTR_API int pstrhttp_use_cors(
     if (!options || !options->origins || !options->origins[0])
         return pstrhttp__fail_at(node, EINVAL, call, "no origins");
 
-    while (options->origins[count])
-        count++;
-
     c = zallocate(pstrhttp__arena(srv), sizeof(*c));
-    if (c)
-        c->origins = allocate(pstrhttp__arena(srv), count * sizeof(pstring_t));
-    if (!c || !c->origins)
+    if (!c)
         return pstrhttp__fail_at(node, ENOMEM, call, "out of memory");
-
-    for (size_t i = 0; i < count; i++) {
-        const char *o = options->origins[i];
-        size_t length = strlen(o);
-
-        if (length == 0 || !pstrhttp__is_value(o, length))
-            return pstrhttp__fail_at(node, EINVAL, call, "invalid origin");
-        if (strcmp(o, "*") == 0) {
-            c->anyOrigin = true;
-            continue;
-        }
-        if (pstrhttp__strdup(srv, &c->origins[c->originCount++], o, length))
-            return pstrhttp__fail_at(node, ENOMEM, call, "out of memory");
-    }
+    if ((rc = copy_origins(node, call, options->origins, c)))
+        return rc;
 
     c->credentials = options->credentials != 0;
     if (c->anyOrigin && c->credentials)

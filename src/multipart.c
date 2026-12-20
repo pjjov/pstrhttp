@@ -153,23 +153,14 @@ static bool valid_boundary(const char *b, size_t length) {
     return true;
 }
 
-int pstrhttp__mp_init(
-    struct pstrhttp__mp *mp,
-    const char *contentType,
-    size_t length,
-    allocator_t *alloc,
-    pstrhttp__mp_fn *fn,
-    void *user
+/* Finds the boundary in a `Content-Type` value. */
+static int find_boundary(
+    const char *in, size_t left, const char **boundary, size_t *length
 ) {
-    const char *in = contentType, *type, *name, *value, *boundary = NULL;
-    size_t left = length, typeLength, nameLength, valueLength, blen = 0;
+    const char *type, *name, *value;
+    size_t typeLength, nameLength, valueLength;
     bool quoted;
     int rc;
-
-    memset(mp, 0, sizeof(*mp));
-    mp->fn = fn;
-    mp->user = user;
-    mp->alloc = alloc;
 
     if (!in)
         return ENOTSUP;
@@ -184,24 +175,30 @@ int pstrhttp__mp_init(
     if (!pstrhttp__same(type, typeLength, "multipart/form-data"))
         return ENOTSUP;
 
+    *boundary = NULL;
     while ((rc = pstrhttp__mp_param(
                 &in, &left, &name, &nameLength, &value, &valueLength, &quoted
             ))
            > 0) {
-        if (pstrhttp__same(name, nameLength, "boundary")) {
-            /* Boundary characters never need escaping. */
-            if (boundary || (quoted && memchr(value, '\\', valueLength)))
-                return EBADMSG;
-            boundary = value;
-            blen = valueLength;
-        }
+        if (!pstrhttp__same(name, nameLength, "boundary"))
+            continue;
+        /* Boundary characters never need escaping. */
+        if (*boundary || (quoted && memchr(value, '\\', valueLength)))
+            return EBADMSG;
+        *boundary = value;
+        *length = valueLength;
     }
-    if (rc < 0 || !boundary || !valid_boundary(boundary, blen))
+    if (rc < 0 || !*boundary || !valid_boundary(*boundary, *length))
         return EBADMSG;
+    return 0;
+}
 
+static void set_delimiter(
+    struct pstrhttp__mp *mp, const char *boundary, size_t length
+) {
     memcpy(mp->delim, "\r\n--", 4);
-    memcpy(mp->delim + 4, boundary, blen);
-    mp->delimLength = blen + 4;
+    memcpy(mp->delim + 4, boundary, length);
+    mp->delimLength = length + 4;
 
     /* KMP failure links: fail[m] is the longest proper prefix of
        delim[0..m) that is also its suffix. */
@@ -213,6 +210,29 @@ int pstrhttp__mp_init(
             k++;
         mp->fail[m] = (unsigned char)k;
     }
+}
+
+int pstrhttp__mp_init(
+    struct pstrhttp__mp *mp,
+    const char *contentType,
+    size_t length,
+    allocator_t *alloc,
+    pstrhttp__mp_fn *fn,
+    void *user
+) {
+    const char *boundary;
+    size_t boundaryLength;
+    int rc;
+
+    memset(mp, 0, sizeof(*mp));
+    mp->fn = fn;
+    mp->user = user;
+    mp->alloc = alloc;
+
+    rc = find_boundary(contentType, length, &boundary, &boundaryLength);
+    if (rc)
+        return rc;
+    set_delimiter(mp, boundary, boundaryLength);
 
     mp->state = MP_PREAMBLE;
     mp->matched = 2; /* The CRLF before the first boundary is optional */

@@ -243,6 +243,45 @@ static uint64_t duration(unsigned ms, unsigned fallback) {
     return (uint64_t)(ms ? ms : fallback) * 1000000;
 }
 
+static void set_durations(struct pstrhttp__loops *h) {
+    const struct pstrhttp_limits *lim = &h->srv->opt.limits;
+
+    h->durations[PSTRHTTP__T_HEAD] = duration(
+        lim->headerTimeoutMs, PSTRHTTP__DEFAULT_HEADER_MS
+    );
+    h->durations[PSTRHTTP__T_BODY] = duration(
+        lim->bodyTimeoutMs, PSTRHTTP__DEFAULT_BODY_MS
+    );
+    h->durations[PSTRHTTP__T_IDLE] = duration(
+        lim->idleTimeoutMs, PSTRHTTP__DEFAULT_IDLE_MS
+    );
+    h->durations[PSTRHTTP__T_WRITE] = duration(WRITE_MS, 0);
+    h->durations[PSTRHTTP__T_LINGER] = duration(LINGER_MS, 0);
+}
+
+static int loop_init(struct pstrhttp__loops *h, struct pstrhttp__loop *l) {
+    size_t maxHeaders = h->srv->opt.limits.maxHeaders;
+    int rc;
+
+    l->h = h;
+    l->srv = h->srv;
+    l->wire = h->wire;
+    l->maxHeaders = maxHeaders ? maxHeaders : PSTRHTTP__DEFAULT_MAX_HEADERS;
+    mpscinit(struct pstrhttp__conn, mail, &l->mail);
+    PF_ATOMIC_STORE(&l->senders, 0);
+    listinit(struct pstrhttp__conn, link, &l->conns);
+    listinit(struct pstrhttp__conn, link, &l->graveyard);
+    for (int t = 0; t < PSTRHTTP__T_COUNT; t++)
+        listinit(struct pstrhttp__conn, timerLink, &l->timers[t]);
+
+    l->scratch = pstrhttp__alloc(h->srv, h->wire->scratchSize);
+    if (!l->scratch)
+        return ENOMEM;
+    rc = pstrhttp__errno(pf_poller_init(&l->poller, h->srv->allocator));
+    l->hasPoller = !rc;
+    return rc;
+}
+
 int pstrhttp__loops_create(
     pstrhttp_t *srv,
     const struct pstrhttp__wire *w,
@@ -270,17 +309,7 @@ int pstrhttp__loops_create(
     h->port = port;
     srv->backendData = h;
 
-    h->durations[PSTRHTTP__T_HEAD] = duration(
-        lim->headerTimeoutMs, PSTRHTTP__DEFAULT_HEADER_MS
-    );
-    h->durations[PSTRHTTP__T_BODY] = duration(
-        lim->bodyTimeoutMs, PSTRHTTP__DEFAULT_BODY_MS
-    );
-    h->durations[PSTRHTTP__T_IDLE] = duration(
-        lim->idleTimeoutMs, PSTRHTTP__DEFAULT_IDLE_MS
-    );
-    h->durations[PSTRHTTP__T_WRITE] = duration(WRITE_MS, 0);
-    h->durations[PSTRHTTP__T_LINGER] = duration(LINGER_MS, 0);
+    set_durations(h);
     PF_ATOMIC_STORE(&h->stop, 0);
     PF_ATOMIC_STORE(&h->acceptorDone, 0);
     PF_ATOMIC_STORE(&h->count, 0);
@@ -295,27 +324,9 @@ int pstrhttp__loops_create(
     if (!h->loops)
         goto fail;
     for (size_t i = 0; i < h->loopCount; i++) {
-        struct pstrhttp__loop *l = &h->loops[i];
-
-        l->h = h;
-        l->srv = srv;
-        l->wire = w;
-        l->maxHeaders = lim->maxHeaders ? lim->maxHeaders
-                                        : PSTRHTTP__DEFAULT_MAX_HEADERS;
-        mpscinit(struct pstrhttp__conn, mail, &l->mail);
-        PF_ATOMIC_STORE(&l->senders, 0);
-        listinit(struct pstrhttp__conn, link, &l->conns);
-        listinit(struct pstrhttp__conn, link, &l->graveyard);
-        for (int t = 0; t < PSTRHTTP__T_COUNT; t++)
-            listinit(struct pstrhttp__conn, timerLink, &l->timers[t]);
-        rc = ENOMEM;
-        l->scratch = pstrhttp__alloc(srv, w->scratchSize);
-        if (!l->scratch)
-            goto fail;
-        rc = pstrhttp__errno(pf_poller_init(&l->poller, srv->allocator));
+        rc = loop_init(h, &h->loops[i]);
         if (rc)
             goto fail;
-        l->hasPoller = true;
     }
 
     rc = pstrhttp__errno(pf_socket_set_nonblocking(h->listen, true));

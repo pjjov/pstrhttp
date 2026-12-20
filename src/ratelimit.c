@@ -83,6 +83,41 @@ static void rate_limit_free(void *value) {
     deallocate(rl->allocator, rl, sizeof(*rl));
 }
 
+static bool shard_init(struct rate_limit *rl, rl_shard *shard) {
+    shard->tats = dictnew(rl_addr, uint64_t, rl_hash, rl_eq, rl->allocator);
+    if (!shard->tats)
+        return false;
+    if (pf_mtx_init(&shard->lock, pf_mtx_plain) != pf_thrd_success) {
+        dictfree(shard->tats);
+        return false;
+    }
+    dictcontext(shard->tats, rl);
+    return true;
+}
+
+static struct rate_limit *rate_limit_new(
+    allocator_t *allocator, unsigned requests, unsigned windowMs
+) {
+    struct rate_limit *rl = zallocate(allocator, sizeof(*rl));
+    uint64_t window = (uint64_t)windowMs * 1000000u;
+
+    if (!rl)
+        return NULL;
+    rl->allocator = allocator;
+    rl->interval = window / requests ? window / requests : 1;
+    rl->burst = window - rl->interval;
+    rl->key[0] = pf_random_u64();
+    rl->key[1] = pf_random_u64();
+
+    for (; rl->shards < RL_SHARDS; rl->shards++) {
+        if (!shard_init(rl, &rl->shard[rl->shards])) {
+            rate_limit_free(rl);
+            return NULL;
+        }
+    }
+    return rl;
+}
+
 /* Makes room in a full shard, see above. */
 static void rl_prune(rl_shard *shard, uint64_t now) {
     const rl_addr *key;
@@ -181,7 +216,6 @@ PSTR_API int pstrhttp_use_rate_limit(
     pstrhttp_t *srv = pstrhttp__usable(node, call);
     pstrhttp_key_t *key;
     struct rate_limit *rl;
-    uint64_t window;
     int rc;
 
     if (!srv)
@@ -194,37 +228,10 @@ PSTR_API int pstrhttp_use_rate_limit(
     /* A key of its own, so the server frees the limiter with the node's
        values. */
     key = zallocate(pstrhttp__arena(srv), sizeof(*key));
-    rl = zallocate(srv->allocator, sizeof(*rl));
-    if (!key || !rl) {
-        if (rl)
-            deallocate(srv->allocator, rl, sizeof(*rl));
+    rl = key ? rate_limit_new(srv->allocator, requests, windowMs) : NULL;
+    if (!rl)
         return pstrhttp__fail_at(node, ENOMEM, call, "out of memory");
-    }
     key->name = "rate limit";
-
-    window = (uint64_t)windowMs * 1000000u;
-    rl->allocator = srv->allocator;
-    rl->interval = window / requests ? window / requests : 1;
-    rl->burst = window - rl->interval;
-    rl->key[0] = pf_random_u64();
-    rl->key[1] = pf_random_u64();
-
-    for (; rl->shards < RL_SHARDS; rl->shards++) {
-        rl_shard *shard = &rl->shard[rl->shards];
-
-        shard->tats = dictnew(rl_addr, uint64_t, rl_hash, rl_eq, rl->allocator);
-        if (!shard->tats)
-            break;
-        if (pf_mtx_init(&shard->lock, pf_mtx_plain) != pf_thrd_success) {
-            dictfree(shard->tats);
-            break;
-        }
-        dictcontext(shard->tats, rl);
-    }
-    if (rl->shards < RL_SHARDS) {
-        rate_limit_free(rl);
-        return pstrhttp__fail_at(node, ENOMEM, call, "out of memory");
-    }
 
     rc = pstrhttp_set(node, key, rl, rate_limit_free);
     if (rc)

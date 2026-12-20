@@ -23,7 +23,6 @@
 #include <cpolyfill/time.h>
 #include <errno.h>
 #include <iter/list.h>
-#include <limits.h>
 #include <string.h>
 
 /** Time to wait for the peer's close frame after ours. */
@@ -102,6 +101,44 @@ static void finish(pstrhttp_ws_t *ws, int code) {
     }
 }
 
+/* Takes the next frame to write: a pong, a ping, or the first one queued.
+   NULL if there is none. */
+static struct out *next_frame(pstrhttp_ws_t *ws) {
+    struct out *o;
+
+    if (ws->pongPending) {
+        ws->pongPending = false;
+        o = pstrhttp__ws_make_frame(
+            ws->srv, PSTRHTTP__WS_PONG, ws->pong, ws->pongLength, NULL, 0
+        );
+        if (o)
+            return o;
+    }
+    if (ws->pingPending) {
+        ws->pingPending = false;
+        o = pstrhttp__ws_make_frame(
+            ws->srv, PSTRHTTP__WS_PING, NULL, 0, NULL, 0
+        );
+        if (o)
+            return o;
+    }
+
+    pf_mtx_lock(&ws->lock);
+    o = ws->head;
+    if (o) {
+        ws->head = o->next;
+        if (!ws->head)
+            ws->tail = NULL;
+        ws->queuedBytes -= o->length;
+        ws->queuedFrames--;
+    } else if (ws->state == WS_CLOSING) {
+        /* The close frame couldn't be allocated. */
+        ws->closeSent = true;
+    }
+    pf_mtx_unlock(&ws->lock);
+    return o;
+}
+
 /* Writes queued frames until the socket would block. */
 static void flush(pstrhttp_ws_t *ws, uint64_t now) {
     pstrhttp_t *srv = ws->srv;
@@ -119,34 +156,10 @@ static void flush(pstrhttp_ws_t *ws, uint64_t now) {
         pf_ssize_t n;
 
         if (!ws->current) {
-            if (ws->pongPending) {
-                ws->current = pstrhttp__ws_make_frame(
-                    srv, PSTRHTTP__WS_PONG, ws->pong, ws->pongLength, NULL, 0
-                );
-                ws->pongPending = false;
-            } else if (ws->pingPending) {
-                ws->current = pstrhttp__ws_make_frame(
-                    srv, PSTRHTTP__WS_PING, NULL, 0, NULL, 0
-                );
-                ws->pingPending = false;
-            } else {
-                pf_mtx_lock(&ws->lock);
-                ws->current = ws->head;
-                if (ws->current) {
-                    ws->head = ws->current->next;
-                    if (!ws->head)
-                        ws->tail = NULL;
-                    ws->queuedBytes -= ws->current->length;
-                    ws->queuedFrames--;
-                } else if (ws->state == WS_CLOSING) {
-                    /* The close frame couldn't be allocated. */
-                    ws->closeSent = true;
-                }
-                pf_mtx_unlock(&ws->lock);
-            }
+            ws->current = next_frame(ws);
+            ws->offset = 0;
             if (!ws->current)
                 break;
-            ws->offset = 0;
         }
 
         n = pf_send(
@@ -363,10 +376,72 @@ static uint64_t timers(struct pstrhttp__wsloop *l, uint64_t now) {
 /* Thread                                                                   */
 /* ------------------------------------------------------------------------ */
 
+/* Starts the connections handed over since the last round. */
+static void start_new(struct pstrhttp__wsloop *l, uint64_t now) {
+    list_t storage = LIST_INIT;
+    ws_list in = listinit(struct pstrhttp_ws_t, link, &storage);
+    pstrhttp_ws_t *ws;
+
+    pf_mtx_lock(&l->lock);
+    while ((ws = listshift(incoming(l))))
+        listpush(in, ws);
+    pf_mtx_unlock(&l->lock);
+
+    while ((ws = listshift(in)))
+        start(l, ws, now);
+}
+
+/* Writes what was scheduled. A connection stays linked in `pending` until
+   it is taken off under the lock, as a sender may schedule it again right
+   after; the budget keeps busy senders from holding the loop here. */
+static void flush_pending(struct pstrhttp__wsloop *l, uint64_t now) {
+    size_t budget;
+
+    pf_mtx_lock(&l->lock);
+    budget = l->pendingCount;
+    pf_mtx_unlock(&l->lock);
+
+    while (budget--) {
+        pstrhttp_ws_t *ws;
+
+        pf_mtx_lock(&l->lock);
+        ws = listshift(pending(l));
+        if (ws) {
+            ws->scheduled = false;
+            l->pendingCount--;
+        }
+        pf_mtx_unlock(&l->lock);
+        if (!ws)
+            break;
+        if (!ws->done)
+            flush(ws, now);
+    }
+}
+
+static void check_shutdown(struct pstrhttp__wsloop *l) {
+    if (PF_ATOMIC_LOAD(&l->goingAway) && !l->wentAway) {
+        l->wentAway = true;
+        LISTFOREACH_SAFE(conns(l), it) {
+            pstrhttp__ws_queue_close(it, PSTRHTTP__WS_GOING_AWAY, NULL, 0);
+        }
+    }
+    if (PF_ATOMIC_LOAD(&l->abort) || PF_ATOMIC_LOAD(&l->stop)) {
+        LISTFOREACH_SAFE(conns(l), it) { finish(it, PSTRHTTP__WS_GOING_AWAY); }
+    }
+}
+
+/* True if no connection is left or on its way. */
+static bool is_empty(struct pstrhttp__wsloop *l) {
+    bool empty;
+
+    pf_mtx_lock(&l->lock);
+    empty = listisempty(incoming(l));
+    pf_mtx_unlock(&l->lock);
+    return empty && listisempty(conns(l));
+}
+
 static int loop_main(void *arg) {
     struct pstrhttp__wsloop *l = arg;
-    list_t inStorage = LIST_INIT;
-    ws_list in = listinit(struct pstrhttp_ws_t, link, &inStorage);
     pf_poll_event_t ev[EVENTS_MAX];
     uint64_t next = 0;
 
@@ -389,60 +464,18 @@ static int loop_main(void *arg) {
                 flush(ws, now);
         }
 
-        /* New connections, then scheduled writes. A connection stays
-           linked in `pending` until it is taken off under the lock, as
-           a sender may schedule it again right after; the budget keeps
-           busy senders from holding the loop here. */
-        pf_mtx_lock(&l->lock);
-        while ((ws = listshift(incoming(l))))
-            listpush(in, ws);
-        pf_mtx_unlock(&l->lock);
+        start_new(l, now);
+        flush_pending(l, now);
 
-        while ((ws = listshift(in)))
-            start(l, ws, now);
-
-        pf_mtx_lock(&l->lock);
-        n = (int)(l->pendingCount < INT_MAX ? l->pendingCount : INT_MAX);
-        pf_mtx_unlock(&l->lock);
-        while (n-- > 0) {
-            pf_mtx_lock(&l->lock);
-            ws = listshift(pending(l));
-            if (ws) {
-                ws->scheduled = false;
-                l->pendingCount--;
-            }
-            pf_mtx_unlock(&l->lock);
-            if (!ws)
-                break;
-            if (!ws->done)
-                flush(ws, now);
-        }
-
-        if (PF_ATOMIC_LOAD(&l->goingAway) && !l->wentAway) {
-            l->wentAway = true;
-            LISTFOREACH_SAFE(conns(l), it) {
-                pstrhttp__ws_queue_close(it, PSTRHTTP__WS_GOING_AWAY, NULL, 0);
-            }
-        }
-        if (PF_ATOMIC_LOAD(&l->abort) || PF_ATOMIC_LOAD(&l->stop)) {
-            LISTFOREACH_SAFE(conns(l), it) {
-                finish(it, PSTRHTTP__WS_GOING_AWAY);
-            }
-        }
-
+        check_shutdown(l);
         next = timers(l, now);
 
         /* Freed only now: events of this batch can't see them. */
         while ((ws = listshift(graveyard(l))))
             pstrhttp__ws_free(ws);
 
-        if (PF_ATOMIC_LOAD(&l->stop) && listisempty(conns(l))) {
-            pf_mtx_lock(&l->lock);
-            n = listisempty(incoming(l));
-            pf_mtx_unlock(&l->lock);
-            if (n)
-                break;
-        }
+        if (PF_ATOMIC_LOAD(&l->stop) && is_empty(l))
+            break;
     }
     return 0;
 }

@@ -160,29 +160,19 @@ static const struct pstrhttp__backend *select_backend(
     return backend;
 }
 
-int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
-    allocator_t *allocator;
-    pstrhttp_t *srv;
-    int error;
+/* Allocates a server that `pstrhttp__destroy` can take. NULL without
+   memory. */
+static pstrhttp_t *new_server(const struct pstrhttp_opt *opt) {
+    allocator_t *allocator = opt->allocator ? opt->allocator
+                                            : &standard_allocator;
+    pstrhttp_t *srv = zallocate(allocator, sizeof(*srv));
 
-    *out = NULL;
-    if (!opt || !opt->init)
-        return EINVAL;
-
-    allocator = opt->allocator ? opt->allocator : &standard_allocator;
-    srv = zallocate(allocator, sizeof(*srv));
     if (!srv)
-        return ENOMEM;
-
-    if (pf_mtx_init(&srv->orphanLock, pf_mtx_plain) != pf_thrd_success) {
-        deallocate(allocator, srv, sizeof(*srv));
-        return ENOMEM;
-    }
-    if (pf_cnd_init(&srv->orphanCond) != pf_thrd_success) {
-        pf_mtx_destroy(&srv->orphanLock);
-        deallocate(allocator, srv, sizeof(*srv));
-        return ENOMEM;
-    }
+        return NULL;
+    if (pf_mtx_init(&srv->orphanLock, pf_mtx_plain) != pf_thrd_success)
+        goto fail_alloc;
+    if (pf_cnd_init(&srv->orphanCond) != pf_thrd_success)
+        goto fail_lock;
     PF_ATOMIC_STORE(&srv->stopTimeout, PSTRHTTP__NO_STOP);
 
     srv->opt = *opt;
@@ -195,10 +185,21 @@ int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
     srv->nodes = vecnew(pstrhttp_node_t *, pstrhttp__arena(srv));
     if (!srv->nodes || pstrhttp__pool_init(srv)) {
         pstrhttp__destroy(srv);
-        return ENOMEM;
+        return NULL;
     }
+    return srv;
 
-    error = opt->init(&srv->root, opt->user);
+fail_lock:
+    pf_mtx_destroy(&srv->orphanLock);
+fail_alloc:
+    deallocate(allocator, srv, sizeof(*srv));
+    return NULL;
+}
+
+/* Lets the user build the tree, and compiles it. Errors are sticky. */
+static void build_tree(pstrhttp_t *srv) {
+    int error = srv->opt.init(&srv->root, srv->opt.user);
+
     if (error > 0)
         pstrhttp__fail(
             srv, error, "initialization callback failed: %s", strerror(error)
@@ -211,19 +212,27 @@ int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
             "a positive errno code",
             error
         );
-
     pstrhttp__compile(srv);
+}
 
-    if (!srv->error) {
+int pstrhttp__build(const struct pstrhttp_opt *opt, pstrhttp_t **out) {
+    pstrhttp_t *srv;
+    int error;
+
+    *out = NULL;
+    if (!opt || !opt->init)
+        return EINVAL;
+    srv = new_server(opt);
+    if (!srv)
+        return ENOMEM;
+
+    build_tree(srv);
+    error = srv->error;
+    if (!error)
         error = pstrhttp__workers_start(srv);
-        if (!error && srv->hasWs)
-            error = pstrhttp__wsloop_start(srv);
-        if (error)
-            srv->error = error;
-    }
-
-    if (srv->error) {
-        error = srv->error;
+    if (!error && srv->hasWs)
+        error = pstrhttp__wsloop_start(srv);
+    if (error) {
         pstrhttp__destroy(srv);
         return error;
     }

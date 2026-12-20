@@ -359,6 +359,39 @@ static enum MHD_Result on_body(struct req *r, const char *data, size_t size) {
     }
 }
 
+/* The connection of a parked exchange was resumed. */
+static enum MHD_Result unparked(struct req *r) {
+    struct mhd *m = r->m;
+    bool cancelled;
+
+    pf_mtx_lock(&m->lock);
+    cancelled = r->cancelled;
+    if (!cancelled)
+        listremove(parked(m), r);
+    pf_mtx_unlock(&m->lock);
+
+    if (cancelled) {
+        /* The context is the user's until `pstrhttp_resume`. */
+        r->ctx = NULL;
+        r->state = REQ_FAILED;
+        busy_leave(r);
+        return MHD_NO;
+    }
+    return drive(r);
+}
+
+/* Queues the response that waited for the final call. */
+static enum MHD_Result send_held(struct req *r) {
+    enum MHD_Result rc = MHD_queue_response(
+        r->connection, r->heldStatus, r->held
+    );
+
+    MHD_destroy_response(r->held);
+    r->held = NULL;
+    r->state = rc == MHD_YES ? REQ_SENT : REQ_FAILED;
+    return rc;
+}
+
 static enum MHD_Result access_handler(
     void *cls,
     struct MHD_Connection *connection,
@@ -397,38 +430,14 @@ static enum MHD_Result access_handler(
         pstrhttp__exchange_body(r->ctx, NULL, 0);
         return drive(r);
 
-    case REQ_PARKED: {
-        struct mhd *m = r->m;
-        bool cancelled;
-
-        pf_mtx_lock(&m->lock);
-        cancelled = r->cancelled;
-        if (!cancelled)
-            listremove(parked(m), r);
-        pf_mtx_unlock(&m->lock);
-
-        if (cancelled) {
-            /* The context is the user's until `pstrhttp_resume`. */
-            r->ctx = NULL;
-            r->state = REQ_FAILED;
-            busy_leave(r);
-            return MHD_NO;
-        }
-        return drive(r);
-    }
+    case REQ_PARKED:
+        return unparked(r);
 
     case REQ_DISCARD:
         return drive(r);
 
-    case REQ_HELD: {
-        enum MHD_Result rc;
-
-        rc = MHD_queue_response(r->connection, r->heldStatus, r->held);
-        MHD_destroy_response(r->held);
-        r->held = NULL;
-        r->state = rc == MHD_YES ? REQ_SENT : REQ_FAILED;
-        return rc;
-    }
+    case REQ_HELD:
+        return send_held(r);
 
     default:
         return MHD_NO;
@@ -816,14 +825,10 @@ static int read_tls(struct mhd *m, const struct pstrhttp_tls *tls) {
     return pstrhttp__errno(rc);
 }
 
-/* Fills `m->flags` and `m->options` from the server and backend
-   options. */
-static int configure(struct mhd *m) {
+/* Sets `m->flags`. */
+static int configure_flags(struct mhd *m) {
     pstrhttp_t *srv = m->srv;
-    const struct pstrhttp_opt *opt = &srv->opt;
-    const struct pstrhttp_microhttpd_opt *bopt = opt->backendOptions;
-    const struct pstrhttp_limits *lim = &opt->limits;
-    size_t n = 0, memory;
+    const struct pstrhttp_microhttpd_opt *bopt = srv->opt.backendOptions;
 
     m->flags = MHD_USE_INTERNAL_POLLING_THREAD | MHD_USE_AUTO
         | MHD_ALLOW_SUSPEND_RESUME | MHD_USE_ERROR_LOG;
@@ -838,51 +843,52 @@ static int configure(struct mhd *m) {
         }
         m->flags |= MHD_ALLOW_UPGRADE;
     }
+    if (!bopt)
+        return 0;
 
-    if (bopt) {
-        /* One connection per thread can't suspend, and the daemon
-           always gets the listening socket from here. */
-        if (bopt->flags
-            & (MHD_USE_THREAD_PER_CONNECTION | MHD_USE_NO_LISTEN_SOCKET)) {
-            pstrhttp__log(
-                srv,
-                PSTRHTTP_LOG_ERROR,
-                "microhttpd: flags 0x%x conflict with the server options",
-                bopt->flags
-            );
-            return EINVAL;
-        }
-        m->flags |= bopt->flags;
-    }
-
-    if (opt->tls.certFile) {
-        int rc = read_tls(m, &opt->tls);
-        if (rc)
-            return rc;
-
-        m->flags |= MHD_USE_TLS;
-        add_option(m, &n, MHD_OPTION_HTTPS_MEM_CERT, 0, m->cert);
-        add_option(m, &n, MHD_OPTION_HTTPS_MEM_KEY, 0, m->key);
-        if (opt->tls.keyPassword)
-            add_option(
-                m,
-                &n,
-                MHD_OPTION_HTTPS_KEY_PASSWORD,
-                0,
-                (void *)opt->tls.keyPassword
-            );
-    }
-
-    add_option(m, &n, MHD_OPTION_LISTEN_SOCKET, (intptr_t)m->listen, NULL);
-
-    if (opt->ioThreads > 1)
-        add_option(
-            m, &n, MHD_OPTION_THREAD_POOL_SIZE, (intptr_t)opt->ioThreads, NULL
+    /* One connection per thread can't suspend, and the daemon always gets
+       the listening socket from here. */
+    if (bopt->flags
+        & (MHD_USE_THREAD_PER_CONNECTION | MHD_USE_NO_LISTEN_SOCKET)) {
+        pstrhttp__log(
+            srv,
+            PSTRHTTP_LOG_ERROR,
+            "microhttpd: flags 0x%x conflict with the server options",
+            bopt->flags
         );
+        return EINVAL;
+    }
+    m->flags |= bopt->flags;
+    return 0;
+}
+
+static int configure_tls(struct mhd *m, size_t *n) {
+    const struct pstrhttp_tls *tls = &m->srv->opt.tls;
+    int rc;
+
+    if (!tls->certFile)
+        return 0;
+    rc = read_tls(m, tls);
+    if (rc)
+        return rc;
+
+    m->flags |= MHD_USE_TLS;
+    add_option(m, n, MHD_OPTION_HTTPS_MEM_CERT, 0, m->cert);
+    add_option(m, n, MHD_OPTION_HTTPS_MEM_KEY, 0, m->key);
+    if (tls->keyPassword)
+        add_option(
+            m, n, MHD_OPTION_HTTPS_KEY_PASSWORD, 0, (void *)tls->keyPassword
+        );
+    return 0;
+}
+
+static void configure_limits(struct mhd *m, size_t *n) {
+    const struct pstrhttp_limits *lim = &m->srv->opt.limits;
+    size_t memory;
 
     add_option(
         m,
-        &n,
+        n,
         MHD_OPTION_CONNECTION_TIMEOUT,
         (intptr_t)inactivity_timeout(lim),
         NULL
@@ -894,13 +900,13 @@ static int configure(struct mhd *m) {
     if (memory < MEMORY_MIN)
         memory = MEMORY_MIN;
     add_option(
-        m, &n, MHD_OPTION_CONNECTION_MEMORY_LIMIT, (intptr_t)memory, NULL
+        m, n, MHD_OPTION_CONNECTION_MEMORY_LIMIT, (intptr_t)memory, NULL
     );
 
     if (lim->maxConnections)
         add_option(
             m,
-            &n,
+            n,
             MHD_OPTION_CONNECTION_LIMIT,
             (intptr_t)lim->maxConnections,
             NULL
@@ -908,11 +914,30 @@ static int configure(struct mhd *m) {
     if (lim->maxPerAddress)
         add_option(
             m,
-            &n,
+            n,
             MHD_OPTION_PER_IP_CONNECTION_LIMIT,
             (intptr_t)lim->maxPerAddress,
             NULL
         );
+}
+
+/* Fills `m->flags` and `m->options` from the server and backend
+   options. */
+static int configure(struct mhd *m) {
+    const struct pstrhttp_opt *opt = &m->srv->opt;
+    const struct pstrhttp_microhttpd_opt *bopt = opt->backendOptions;
+    size_t n = 0;
+    int rc;
+
+    if ((rc = configure_flags(m)) || (rc = configure_tls(m, &n)))
+        return rc;
+
+    add_option(m, &n, MHD_OPTION_LISTEN_SOCKET, (intptr_t)m->listen, NULL);
+    if (opt->ioThreads > 1)
+        add_option(
+            m, &n, MHD_OPTION_THREAD_POOL_SIZE, (intptr_t)opt->ioThreads, NULL
+        );
+    configure_limits(m, &n);
 
     /* The user's options come last, so they win. */
     if (bopt && bopt->options)

@@ -290,6 +290,32 @@ static bool turn_down(struct pstrhttp__conn *c, int status, bool keep) {
     return true;
 }
 
+/* BEGIN_REQUEST. Returns false if the connection was closed. */
+static bool begin_request(
+    struct pstrhttp__conn *c, unsigned id, const char *data
+) {
+    struct fcgi_state *s = conn_state(c);
+
+    c->fresh = false;
+    s->id = id;
+    s->keep = data[2] & PSTRHTTP__FCGI_KEEP_CONN;
+    if (data[0] || data[1] != PSTRHTTP__FCGI_RESPONDER)
+        return turn_down(c, PSTRHTTP__FCGI_UNKNOWN_ROLE, s->keep);
+
+    s->open = c->partial = true;
+    c->extra.pos = c->extra.length = 0;
+    return true;
+}
+
+/* Keeps a piece of the variables. False without memory. */
+static bool add_params(struct pstrhttp__conn *c, const char *data, size_t n) {
+    if (!pstrhttp__reserve(c->loop->srv, &c->extra, n))
+        return false;
+    memcpy(c->extra.data + c->extra.length, data, n);
+    c->extra.length += n;
+    return true;
+}
+
 static bool fcgi_head(struct pstrhttp__conn *c) {
     struct pstrhttp__fcgi_reader *r = &conn_state(c)->reader;
     const size_t max = c->loop->maxHeaders + VARIABLES_EXTRA;
@@ -319,18 +345,8 @@ static bool fcgi_head(struct pstrhttp__conn *c) {
                 continue;
             if (n < 8)
                 goto broken;
-            c->fresh = false;
-            conn_state(c)->id = r->id;
-            conn_state(c)->keep = data[2] & PSTRHTTP__FCGI_KEEP_CONN;
-            if (data[0] || data[1] != PSTRHTTP__FCGI_RESPONDER) {
-                if (!turn_down(
-                        c, PSTRHTTP__FCGI_UNKNOWN_ROLE, conn_state(c)->keep
-                    ))
-                    return false;
-                continue;
-            }
-            conn_state(c)->open = c->partial = true;
-            c->extra.pos = c->extra.length = 0;
+            if (!begin_request(c, r->id, data))
+                return false;
             continue;
         }
 
@@ -344,10 +360,8 @@ static bool fcgi_head(struct pstrhttp__conn *c) {
                 pstrhttp__conn_refuse(c, 431);
                 return true;
             }
-            if (!pstrhttp__reserve(c->loop->srv, &c->extra, n))
+            if (!add_params(c, data, n))
                 goto broken;
-            memcpy(c->extra.data + c->extra.length, data, n);
-            c->extra.length += n;
             break;
         case PSTRHTTP__FCGI_ABORT_REQUEST:
             if (!turn_down(c, PSTRHTTP__FCGI_COMPLETE, conn_state(c)->keep))
@@ -362,6 +376,21 @@ static bool fcgi_head(struct pstrhttp__conn *c) {
 broken:
     pstrhttp__conn_close(c);
     return false;
+}
+
+/* STDIN: `length` bytes of the body, 0 at its end. Returns 0, or 400 if
+   it isn't what CONTENT_LENGTH says: cut short, when not aborted properly,
+   or too long. */
+static int body_data(struct pstrhttp__conn *c, size_t length, bool draining) {
+    struct fcgi_state *s = conn_state(c);
+
+    s->received += length;
+    c->bodyDone = !length;
+    if (!s->hasLength || draining)
+        return 0;
+    if (c->bodyDone ? s->received != s->length : s->received > s->length)
+        return 400;
+    return 0;
 }
 
 static int fcgi_body(
@@ -406,15 +435,7 @@ static int fcgi_body(
 
         switch (r->type) {
         case PSTRHTTP__FCGI_STDIN:
-            conn_state(c)->received += *length;
-            c->bodyDone = !*length;
-            /* Cut short, if not aborted properly, or not what it says. */
-            if (conn_state(c)->hasLength && !draining
-                && (c->bodyDone
-                        ? conn_state(c)->received != conn_state(c)->length
-                        : conn_state(c)->received > conn_state(c)->length))
-                return 400;
-            return 0;
+            return body_data(c, *length, draining);
         case PSTRHTTP__FCGI_ABORT_REQUEST:
             if (!draining)
                 return PSTRHTTP__WIRE_GONE;
