@@ -97,8 +97,8 @@ PSTR_API int pstrhttp_json_send(
     if (!ctx || !fn || status < 100 || status > 599)
         return -EINVAL;
 
-    body = pstrhttp_res_body(ctx);
-    pstrcut(body, 0, 0);
+    pstrhttp__body_reset(ctx);
+    body = &ctx->resBody;
     rc = pserde_save_buffer("json", body, fn, value);
     if (rc)
         return rc < 0 ? rc : -rc;
@@ -127,8 +127,8 @@ PSTR_API int pstrhttp_json_errors(pstrhttp_ctx_t *ctx) {
     else
         pstrwrap(&text, (char *)reason, 0, 0);
 
-    body = pstrhttp_res_body(ctx);
-    pstrcut(body, 0, 0);
+    pstrhttp__body_reset(ctx);
+    body = &ctx->resBody;
     rc = pstrfmt(body, "{\"status\":%d,\"message\":\"", status);
     if (!rc && pstrisutf8(&text) != PSTRING_TRUE)
         pstrwrap(&text, (char *)reason, 0, 0);
