@@ -86,7 +86,7 @@ static void vthrow(
         return;
 
     vsnprintf(buf, (size_t)n + 1, fmt, ap);
-    pstrwrapb(&ctx->errMessage, buf, (size_t)n, (size_t)n);
+    ctx->errMessage = pstrhttp__slice(buf, (size_t)n);
     ctx->hasMessage = true;
 }
 
@@ -189,18 +189,14 @@ bool pstrhttp__exchange_cancel(pstrhttp_ctx_t *ctx) {
     PF_ATOMIC_STORE(&ctx->aborted, 1);
 
     /* Counted first: the resume may come as soon as the state changes. */
-    pf_mtx_lock(&srv->orphanLock);
-    srv->orphans++;
-    pf_mtx_unlock(&srv->orphanLock);
+    pstrhttp__orphan_add(srv);
 
     if (PF_ATOMIC_COMPARE_EXCHANGE_STRONG(
             &ctx->suspend, &expected, PSTRHTTP__SUSP_CANCELLED
         ))
         return true;
 
-    pf_mtx_lock(&srv->orphanLock);
-    srv->orphans--;
-    pf_mtx_unlock(&srv->orphanLock);
+    pstrhttp__orphan_remove(srv);
     return false;
 }
 
@@ -584,6 +580,18 @@ static int run(pstrhttp_ctx_t *ctx) {
                 pstrhttp__render_error(ctx);
             }
             pstrhttp__ws_discard(ctx);
+
+            /* Interim responses only exist as part of an upgrade. */
+            if (ctx->status < 200) {
+                pstrhttp_log(
+                    ctx,
+                    PSTRHTTP_LOG_ERROR,
+                    "status %d can't be sent as a final response",
+                    ctx->status
+                );
+                ctx->status = 500;
+                pstrhttp__body_reset(ctx);
+            }
 
             /* A file body for a backend that can only send buffers. */
             if (ctx->resFd >= 0 && !(backend->caps & PSTRHTTP__CAP_FD)) {

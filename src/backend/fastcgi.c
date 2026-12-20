@@ -152,7 +152,7 @@ static void remote_addr(pstring_t *out, const pstring_t *addr) {
             || pf_inet_pton(AF_INET6, text, bin) == 1)
             return;
     }
-    pstrwrapb(out, "", 0, 0);
+    *out = pstrhttp__slice("", 0);
 }
 
 static bool keep_params(pstrhttp_ctx_t *ctx, const char *data, size_t length) {
@@ -578,7 +578,7 @@ static int listen_unix(
     pstrhttp__log(
         srv, PSTRHTTP_LOG_ERROR, "can't listen on %s: %s", path, pf_strerror(rc)
     );
-    return pf_error_to_errno(rc);
+    return pstrhttp__errno(rc);
 }
 
 static char *copy_string(pstrhttp_t *srv, const char *s) {
@@ -608,7 +608,6 @@ static void free_state(pstrhttp_t *srv, struct state *st) {
 /* ------------------------------------------------------------------------ */
 
 static const struct pstrhttp__wire wire = {
-    .backend = &pstrhttp__backend_fastcgi,
     .scratchSize = sizeof(struct pstrhttp__fcgi_request),
     .admit = fcgi_admit,
     .init = fcgi_init,

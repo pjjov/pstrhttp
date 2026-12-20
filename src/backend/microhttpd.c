@@ -70,6 +70,7 @@
 #include <cpolyfill/errno.h>
 #include <cpolyfill/io.h>
 #include <cpolyfill/socket.h>
+#include <cpolyfill/string.h>
 #include <cpolyfill/time.h>
 #include <errno.h>
 #include <iter/list.h>
@@ -146,9 +147,8 @@ struct req {
     /** A 101 is held or queued: the exchange waits for `on_upgrade`.
         Counted in `m->busy` until the release, or `completed`. */
     pstrhttp_ctx_t *upgrading;
-    bool upgraded; /** `on_upgrade` ran: `urh` is set */
-    struct MHD_UpgradeResponseHandle *urh;
-    size_t size;      /** Of this allocation */
+    struct MHD_UpgradeResponseHandle *urh; /** Set by `on_upgrade` */
+    size_t size;                           /** Of this allocation */
     size_t uriLength; /** The raw target follows the struct */
 };
 
@@ -173,8 +173,6 @@ static stream_list streams(struct mhd *m) { return (stream_list)&m->streams; }
 
 static char *req_uri(struct req *r) { return (char *)(r + 1); }
 
-static int pf_errno(int code) { return code ? pf_error_to_errno(code) : 0; }
-
 /* ------------------------------------------------------------------------ */
 /* Busy exchanges                                                           */
 /* ------------------------------------------------------------------------ */
@@ -197,25 +195,19 @@ static bool busy_enter(struct req *r) {
     return ok;
 }
 
-static void busy_leave(struct req *r) {
-    struct mhd *m = r->m;
-
-    if (!r->busy)
-        return;
-
-    r->busy = false;
+/* Drops one count: of an exchange, a live stream or an upgrade. */
+static void busy_drop(struct mhd *m) {
     pf_mtx_lock(&m->lock);
     if (--m->busy == 0)
         pf_cnd_broadcast(&m->idle);
     pf_mtx_unlock(&m->lock);
 }
 
-/* Ends the busy count of an upgrade (see `mhd_upgrade`). */
-static void upgrade_leave(struct mhd *m) {
-    pf_mtx_lock(&m->lock);
-    if (--m->busy == 0)
-        pf_cnd_broadcast(&m->idle);
-    pf_mtx_unlock(&m->lock);
+static void busy_leave(struct req *r) {
+    if (r->busy) {
+        r->busy = false;
+        busy_drop(r->m);
+    }
 }
 
 /* ------------------------------------------------------------------------ */
@@ -242,12 +234,9 @@ static enum MHD_Result add_header(
     if (h->count == h->max)
         return MHD_NO;
 
-    pstrwrapb(&h->names[h->count], (char *)key, keyLength, keyLength);
-    pstrwrapb(
-        &h->values[h->count],
-        (char *)(value ? value : ""),
-        value ? valueLength : 0,
-        value ? valueLength : 0
+    h->names[h->count] = pstrhttp__slice(key, keyLength);
+    h->values[h->count] = pstrhttp__slice(
+        (value ? value : ""), value ? valueLength : 0
     );
     h->count++;
     return MHD_YES;
@@ -287,7 +276,7 @@ static pstrhttp_ctx_t *begin(struct req *r, const char *method) {
     );
 
     pstrwrap(&q.method, (char *)method, 0, 0);
-    pstrwrapb(&q.target, req_uri(r), r->uriLength, r->uriLength);
+    q.target = pstrhttp__slice(req_uri(r), r->uriLength);
     pstrwrap(&q.remoteAddr, address, 0, 0);
     q.headerNames = h.names;
     q.headerValues = h.values;
@@ -483,7 +472,7 @@ static void completed(
         pstrhttp__exchange_aborted(r->upgrading);
         pstrhttp__exchange_done(r->upgrading);
         r->upgrading = NULL;
-        upgrade_leave(m);
+        busy_drop(m);
     }
     busy_leave(r);
     if (r->held)
@@ -544,9 +533,8 @@ static void stream_free(void *cls) {
 
     pf_mtx_lock(&m->lock);
     listremove(streams(m), sr);
-    if (--m->busy == 0)
-        pf_cnd_broadcast(&m->idle);
     pf_mtx_unlock(&m->lock);
+    busy_drop(m);
 
     /* May free `sr`, which is in the arena. */
     pstrhttp__exchange_done(ctx);
@@ -585,15 +573,26 @@ static struct MHD_Response *stream_response(pstrhttp_ctx_t *ctx) {
 /* Responses and suspension                                                 */
 /* ------------------------------------------------------------------------ */
 
-static struct MHD_Response *make_response(pstrhttp_ctx_t *ctx, int status) {
-    struct MHD_Response *res;
-    bool body = pstrhttp__response_has_body(ctx);
+static void add_headers(struct MHD_Response *res, pstrhttp_ctx_t *ctx) {
+    VECFOREACH(ctx->resHeaders, h) {
+        /* Names and values are NUL-terminated arena copies. */
+        if (MHD_add_response_header(res, pstrbuf(&h->name), pstrbuf(&h->value))
+            == MHD_NO)
+            pstrhttp_log(
+                ctx,
+                PSTRHTTP_LOG_WARN,
+                "microhttpd refused response header %.*s",
+                (int)pstrlen(&h->name),
+                pstrbuf(&h->name)
+            );
+    }
+}
 
+static struct MHD_Response *make_response(pstrhttp_ctx_t *ctx) {
+    struct MHD_Response *res;
     /* libmicrohttpd leaves the body of HEAD responses out itself, and
        announces the length of the GET body. */
-    if (ctx->method == PSTRHTTP_HEAD && status >= 200 && status != 204
-        && status != 304)
-        body = true;
+    bool body = pstrhttp__status_has_body(ctx->status);
 
     if (body && ctx->streaming) {
         res = stream_response(ctx);
@@ -614,18 +613,7 @@ static struct MHD_Response *make_response(pstrhttp_ctx_t *ctx, int status) {
     if (!res)
         return NULL;
 
-    VECFOREACH(ctx->resHeaders, h) {
-        /* Names and values are NUL-terminated arena copies. */
-        if (MHD_add_response_header(res, pstrbuf(&h->name), pstrbuf(&h->value))
-            == MHD_NO)
-            pstrhttp_log(
-                ctx,
-                PSTRHTTP_LOG_WARN,
-                "microhttpd refused response header %.*s",
-                (int)pstrlen(&h->name),
-                pstrbuf(&h->name)
-            );
-    }
+    add_headers(res, ctx);
     return res;
 }
 
@@ -635,19 +623,7 @@ static int mhd_send(pstrhttp_ctx_t *ctx) {
     int status = ctx->status, error = 0;
     bool streamed;
 
-    /* Interim responses only exist as part of an upgrade. */
-    if (status < 200) {
-        pstrhttp_log(
-            ctx,
-            PSTRHTTP_LOG_ERROR,
-            "status %d can't be sent as a final response",
-            status
-        );
-        ctx->status = status = 500;
-        pstrhttp__body_reset(ctx);
-    }
-
-    res = make_response(ctx, status);
+    res = make_response(ctx);
     /* A stream ends the exchange when libmicrohttpd frees it. */
     streamed = res && ctx->streaming;
     if (!res) {
@@ -682,7 +658,7 @@ static void ws_release(void *data) {
     /* `r` is freed by `completed` from here on; `m` lives while the
        upgrade is busy. */
     MHD_upgrade_action(r->urh, MHD_UPGRADE_ACTION_CLOSE);
-    upgrade_leave(m);
+    busy_drop(m);
 }
 
 /* The 101 was written: the connection is ours. */
@@ -700,7 +676,6 @@ static void on_upgrade(
     (void)connection, (void)reqCls;
 
     r->upgrading = NULL;
-    r->upgraded = true;
     r->urh = urh;
     pstrhttp__ws_attach(
         ctx, (pf_socket_t)sock, extra, extraLength, ws_release, r
@@ -720,17 +695,7 @@ static int mhd_upgrade(pstrhttp_ctx_t *ctx) {
         return ENOMEM;
     }
     /* `Connection: Upgrade` is ours to send, among the rest. */
-    VECFOREACH(ctx->resHeaders, h) {
-        if (MHD_add_response_header(res, pstrbuf(&h->name), pstrbuf(&h->value))
-            == MHD_NO)
-            pstrhttp_log(
-                ctx,
-                PSTRHTTP_LOG_WARN,
-                "microhttpd refused response header %.*s",
-                (int)pstrlen(&h->name),
-                pstrbuf(&h->name)
-            );
-    }
+    add_headers(res, ctx);
 
     /* Shutdown can't be past waiting: this exchange is busy. */
     pf_mtx_lock(&m->lock);
@@ -790,7 +755,6 @@ static void add_option(
     ++*n;
 }
 
-/* Rounds milliseconds up to whole seconds. */
 /* One inactivity timeout, in seconds, stands for the three: the longest
    wins, defaults included, so no stage is cut short. */
 static unsigned inactivity_timeout(const struct pstrhttp_limits *lim) {
@@ -842,7 +806,7 @@ static int read_tls(struct mhd *m, const struct pstrhttp_tls *tls) {
     }
 
     m->tls = rc == 0;
-    return pf_errno(rc);
+    return pstrhttp__errno(rc);
 }
 
 /* Fills `m->flags` and `m->options` from the server and backend
@@ -964,7 +928,7 @@ static void mhd_destroy(pstrhttp_t *srv) {
     if (m->cert)
         pf_read_file_free(m->cert, m->certSize, srv->allocator);
     if (m->key) {
-        memset(m->key, 0, m->keySize);
+        pf_memset_explicit(m->key, 0, m->keySize);
         pf_read_file_free(m->key, m->keySize, srv->allocator);
     }
     pf_cnd_destroy(&m->idle);
@@ -998,7 +962,7 @@ static int mhd_create(pstrhttp_t *srv) {
 
     rc = pf_socketpair(m->wake, AF_UNIX, SOCK_STREAM, PF_SOCK_NONBLOCK);
     if (rc) {
-        rc = pf_errno(rc);
+        rc = pstrhttp__errno(rc);
         goto fail;
     }
 
@@ -1093,12 +1057,7 @@ static void cancel_parked(struct mhd *m) {
     pf_mtx_lock(&m->lock);
 }
 
-static int64_t now_ms(void) {
-    struct timespec ts;
-
-    pf_clock_gettime(PF_CLOCK_MONOTONIC, &ts);
-    return pf_timespec_to_ns(ts) / 1000000;
-}
+static int64_t now_ms(void) { return (int64_t)(pf_time_ns() / 1000000); }
 
 static void shutdown_daemon(struct mhd *m) {
     int64_t start = now_ms();

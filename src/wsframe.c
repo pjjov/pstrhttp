@@ -10,6 +10,7 @@
 #include "wsframe.h"
 
 #include <errno.h>
+#include <pstring/encoding.h>
 #include <pstring/transform.h>
 #include <string.h>
 
@@ -60,11 +61,6 @@ bool pstrhttp__utf8_feed(
         }
     }
     return true;
-}
-
-bool pstrhttp__utf8_valid(const char *data, size_t length) {
-    struct pstrhttp__utf8 u = { 0 };
-    return pstrhttp__utf8_feed(&u, data, length) && pstrhttp__utf8_done(&u);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -349,22 +345,17 @@ size_t pstrhttp__wsf_header(unsigned char *out, int opcode, uint64_t length) {
 /* Handshake                                                                */
 /* ------------------------------------------------------------------------ */
 
-static const char
-    b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 bool pstrhttp__ws_key_valid(const char *key, size_t length) {
-    const char *last;
-
     /* 16 bytes: 22 characters and "==". The last character carries 2
-       bits, so its low 4 bits are zero: one of "AQgw". */
+       bits, so its low 4 bits are zero: one of "AQgw". The decoder of
+       pstring takes missing padding, so it can't check this. */
     if (length != 24 || key[22] != '=' || key[23] != '=')
         return false;
     for (size_t i = 0; i < 22; i++) {
-        if (!key[i] || !strchr(b64, key[i]))
+        if (!pstrhttp__is_alnum_or(key[i], "+/"))
             return false;
     }
-    last = strchr(b64, key[21]);
-    return ((last - b64) & 0x0F) == 0;
+    return strchr("AQgw", key[21]) != NULL;
 }
 
 #define ROL(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
@@ -437,9 +428,9 @@ void pstrhttp__sha1(const void *data, size_t length, unsigned char *out) {
 
 void pstrhttp__ws_accept(const char *key, size_t length, char *out) {
     static const char guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    unsigned char digest[21];
+    unsigned char digest[20];
     char input[64 + sizeof(guid)];
-    size_t n = 0;
+    pstring_t in, encoded;
 
     /* Keys are checked before: 24 bytes. */
     if (length > 64)
@@ -448,17 +439,9 @@ void pstrhttp__ws_accept(const char *key, size_t length, char *out) {
     memcpy(input + length, guid, sizeof(guid) - 1);
     pstrhttp__sha1(input, length + sizeof(guid) - 1, digest);
 
-    /* 20 bytes: six groups of 3, then 2 bytes and one '='. */
-    digest[20] = 0;
-    for (size_t i = 0; i < 21; i += 3) {
-        uint32_t v = ((uint32_t)digest[i] << 16)
-            | ((uint32_t)digest[i + 1] << 8) | (i + 2 < 21 ? digest[i + 2] : 0);
-
-        out[n++] = b64[(v >> 18) & 63];
-        out[n++] = b64[(v >> 12) & 63];
-        out[n++] = b64[(v >> 6) & 63];
-        out[n++] = b64[v & 63];
-    }
-    out[PSTRHTTP__WS_ACCEPT_LENGTH - 1] = '=';
+    /* Fits exactly, so it can't fail. */
+    in = pstrhttp__slice((const char *)digest, sizeof(digest));
+    pstrwrapb(&encoded, out, 0, PSTRHTTP__WS_ACCEPT_LENGTH);
+    pstrenc_base64(&encoded, &in);
     out[PSTRHTTP__WS_ACCEPT_LENGTH] = '\0';
 }

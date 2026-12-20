@@ -14,6 +14,8 @@
 #ifndef PSTRHTTP_INTERNAL_H
 #define PSTRHTTP_INTERNAL_H
 
+#include "syntax.h"
+
 #include <pstring/http.h>
 
 #include <allocator.h>
@@ -142,6 +144,14 @@ struct pstrhttp__route {
 
     size_t bodyLimit;
 };
+
+/** Returns the value of `key` for a route, or NULL. */
+static inline void *pstrhttp__route_value(
+    const struct pstrhttp__route *route, const pstrhttp_key_t *key
+) {
+    void **value = dictptr(route->values, &key);
+    return value ? *value : NULL;
+}
 
 /** Result of `pstrhttp__router_match`. */
 struct pstrhttp__match {
@@ -385,9 +395,11 @@ static inline allocator_t *pstrhttp__arena(pstrhttp_t *srv) {
 
 /** Copies `length` bytes into the server arena, NUL-terminated, and
     makes `out` a slice of the copy. Returns 0 or ENOMEM. */
-int pstrhttp__strdup(
+static inline int pstrhttp__strdup(
     pstrhttp_t *srv, pstring_t *out, const char *str, size_t length
-);
+) {
+    return pstrhttp__copy(pstrhttp__arena(srv), out, str, length);
+}
 
 /** Logs a formatted message to the server log sink, if any. */
 void pstrhttp__log(pstrhttp_t *srv, int level, const char *format, ...);
@@ -488,6 +500,9 @@ void pstrhttp__pool_free(pstrhttp_t *srv);
     `pstrhttp_stream_end`). */
 void pstrhttp__orphan_add(pstrhttp_t *srv);
 
+/** Takes back an `orphan_add`. */
+void pstrhttp__orphan_remove(pstrhttp_t *srv);
+
 /** Returns a held context to the pool (through `pstrhttp__stream_done`
     if it has a stream) and stops counting it. */
 void pstrhttp__orphan_done(pstrhttp_ctx_t *ctx);
@@ -502,12 +517,11 @@ static inline allocator_t *pstrhttp__ctx_arena(pstrhttp_ctx_t *ctx) {
 
 /** Copies `length` bytes into the context arena, NUL-terminated.
     Returns 0 or ENOMEM. */
-int pstrhttp__ctx_strdup(
+static inline int pstrhttp__ctx_strdup(
     pstrhttp_ctx_t *ctx, pstring_t *out, const char *str, size_t length
-);
-
-/** Compares ASCII strings ignoring case, for header names. */
-bool pstrhttp__casecmp(const pstring_t *a, const char *b, size_t length);
+) {
+    return pstrhttp__copy(pstrhttp__ctx_arena(ctx), out, str, length);
+}
 
 /* Security (security.c) */
 
@@ -559,13 +573,18 @@ void pstrhttp__ws_abort(pstrhttp_t *srv);
 /** Returns the reason phrase of a status, "Unknown" if there is none. */
 const char *pstrhttp__reason(int status);
 
+/** Whether responses with `status` have a body to announce: not 1xx, 204
+    and 304. HEAD responses announce the body of GET without sending it. */
+static inline bool pstrhttp__status_has_body(int status) {
+    return status >= 200 && status != 204 && status != 304;
+}
+
 /** Returns false if the response must not have a body: HEAD requests,
     1xx, 204 and 304. */
-bool pstrhttp__response_has_body(const pstrhttp_ctx_t *ctx);
-
-/** Header name and value checks. Return 0 or EINVAL. */
-int pstrhttp__check_name(const char *name, size_t length);
-int pstrhttp__check_value(const char *value, size_t length);
+static inline bool pstrhttp__response_has_body(const pstrhttp_ctx_t *ctx) {
+    return ctx->method != PSTRHTTP_HEAD
+        && pstrhttp__status_has_body(ctx->status);
+}
 
 /** Empties the response body: the buffer, a file descriptor, which is
     closed, and a stream, which stops being the body. */

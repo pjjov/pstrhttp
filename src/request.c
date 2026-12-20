@@ -10,6 +10,7 @@
     of failing the request. */
 
 #include "internal.h"
+#include "syntax.h"
 
 #include <errno.h>
 #include <string.h>
@@ -179,16 +180,6 @@ PSTR_API int pstrhttp_header_each(
 /* Query string                                                             */
 /* ------------------------------------------------------------------------ */
 
-static int hexval(char c) {
-    if (c >= '0' && c <= '9')
-        return c - '0';
-    if (c >= 'a' && c <= 'f')
-        return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F')
-        return c - 'A' + 10;
-    return -1;
-}
-
 /* Decodes `application/x-www-form-urlencoded` text into the arena.
    Returns 0, ENOMEM, or EINVAL for a bad escape or an encoded NUL. */
 static int form_decode(
@@ -206,19 +197,19 @@ static int form_decode(
         if (c == '+') {
             c = ' ';
         } else if (c == '%') {
-            int hi, lo;
+            int byte = pstrhttp__unescape(in + i, length - i);
 
-            if (length - i < 3 || (hi = hexval(in[i + 1])) < 0
-                || (lo = hexval(in[i + 2])) < 0 || (hi == 0 && lo == 0))
+            if (byte <= 0)
                 return EINVAL;
-            c = (char)(hi << 4 | lo);
+            c = (char)byte;
             i += 2;
         }
         buf[w++] = c;
     }
 
     buf[w] = '\0';
-    return pstrwrapb(out, buf, w, w) ? ENOMEM : 0;
+    *out = pstrhttp__slice(buf, w);
+    return 0;
 }
 
 static int parse_query(pstrhttp_ctx_t *ctx) {
@@ -288,23 +279,6 @@ PSTR_API const pstring_t *pstrhttp_query(
 /* Cookies                                                                  */
 /* ------------------------------------------------------------------------ */
 
-static bool is_space(char c) { return c == ' ' || c == '\t'; }
-
-/* Token characters (RFC 9110, 5.6.2). */
-static bool is_tchar(char c) {
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-        || (c >= '0' && c <= '9'))
-        return true;
-    return c && strchr("!#$%&'*+-.^_`|~", c) != NULL;
-}
-
-static void trim(const char **start, const char **end) {
-    while (*start < *end && is_space(**start))
-        (*start)++;
-    while (*end > *start && is_space((*end)[-1]))
-        (*end)--;
-}
-
 static int parse_cookie_header(pstrhttp_ctx_t *ctx, const pstring_t *header) {
     const char *p = pstrbuf(header), *end = p + pstrlen(header);
 
@@ -314,27 +288,21 @@ static int parse_cookie_header(pstrhttp_ctx_t *ctx, const pstring_t *header) {
         const char *eq = memchr(p, '=', (size_t)(stop - p));
         const char *ns = p, *ne = eq, *vs = eq ? eq + 1 : NULL, *ve = stop;
         pstrhttp__header pair;
-        bool ok = eq != NULL;
 
         p = stop < end ? stop + 1 : end;
-        if (!ok)
+        if (!eq)
             continue;
 
-        trim(&ns, &ne);
-        trim(&vs, &ve);
+        pstrhttp__trim(&ns, &ne);
+        pstrhttp__trim(&vs, &ve);
         if (ve - vs >= 2 && *vs == '"' && ve[-1] == '"')
             vs++, ve--;
 
-        ok = ne > ns;
-        for (const char *c = ns; ok && c < ne; c++)
-            ok = is_tchar(*c);
-        if (!ok)
+        if (!pstrhttp__is_token(ns, (size_t)(ne - ns)))
             continue;
 
-        pstrwrapb(&pair.name, (char *)ns, (size_t)(ne - ns), (size_t)(ne - ns));
-        pstrwrapb(
-            &pair.value, (char *)vs, (size_t)(ve - vs), (size_t)(ve - vs)
-        );
+        pair.name = pstrhttp__slice(ns, (size_t)(ne - ns));
+        pair.value = pstrhttp__slice(vs, (size_t)(ve - vs));
         if (vecpush(ctx->cookies, &pair, 1))
             return ENOMEM;
     }
@@ -379,16 +347,7 @@ PSTR_API const pstring_t *pstrhttp_cookie(
 /* Authorization                                                            */
 /* ------------------------------------------------------------------------ */
 
-/* b64token characters (RFC 6750, 2.1), without the trailing `=`. */
-static bool is_b64token(char c) {
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-        || (c >= '0' && c <= '9'))
-        return true;
-    return c && strchr("-._~+/", c) != NULL;
-}
-
 PSTR_API const pstring_t *pstrhttp_bearer(pstrhttp_ctx_t *ctx) {
-    static const char scheme[] = "bearer";
     const pstring_t *header;
     const char *p, *end, *token;
 
@@ -399,22 +358,19 @@ PSTR_API const pstring_t *pstrhttp_bearer(pstrhttp_ctx_t *ctx) {
 
     p = pstrbuf(header);
     end = p + pstrlen(header);
-    trim(&p, &end);
+    pstrhttp__trim(&p, &end);
 
     /* The scheme is case-insensitive, then one or more spaces. */
-    if ((size_t)(end - p) < sizeof(scheme) || !is_space(p[6]))
+    if (end - p < 7 || !pstrhttp__same(p, 6, "bearer")
+        || !pstrhttp__is_space(p[6]))
         return NULL;
-    for (size_t i = 0; i < 6; i++) {
-        char c = p[i] >= 'A' && p[i] <= 'Z' ? (char)(p[i] + 32) : p[i];
-        if (c != scheme[i])
-            return NULL;
-    }
     p += 6;
-    while (p < end && is_space(*p))
+    while (p < end && pstrhttp__is_space(*p))
         p++;
 
+    /* b64token (RFC 6750, 2.1). */
     token = p;
-    while (p < end && is_b64token(*p))
+    while (p < end && pstrhttp__is_alnum_or(*p, "-._~+/"))
         p++;
     if (p == token)
         return NULL;
@@ -423,11 +379,6 @@ PSTR_API const pstring_t *pstrhttp_bearer(pstrhttp_ctx_t *ctx) {
     if (p != end)
         return NULL;
 
-    pstrwrapb(
-        &ctx->bearer,
-        (char *)token,
-        (size_t)(end - token),
-        (size_t)(end - token)
-    );
+    ctx->bearer = pstrhttp__slice(token, (size_t)(end - token));
     return &ctx->bearer;
 }

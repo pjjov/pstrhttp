@@ -26,6 +26,7 @@ extern const pf_test_t multipart_tests[];
 extern const pf_test_t file_tests[];
 extern const pf_test_t static_tests[];
 extern const pf_test_t stream_tests[];
+extern const pf_test_t syntax_tests[];
 extern const pf_test_t security_tests[];
 extern const pf_test_t wsframe_tests[];
 extern const pf_test_t ws_tests[];

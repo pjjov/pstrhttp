@@ -157,7 +157,6 @@ enum {
 /** A protocol. Functions returning bool fail with false, for lack of
     memory unless stated otherwise; the connection is then closed. */
 struct pstrhttp__wire {
-    const struct pstrhttp__backend *backend;
     size_t scratchSize;
 
     /** Connections come from the clients, so `maxPerAddress` counts. */

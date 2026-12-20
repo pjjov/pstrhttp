@@ -11,6 +11,7 @@
 #include "backend.h"
 #include "internal.h"
 #include "multipart.h"
+#include "syntax.h"
 
 #include <cpolyfill/io.h>
 #include <cpolyfill/stdc.h>
@@ -142,38 +143,6 @@ void pstrhttp__pool_free(pstrhttp_t *srv) {
 }
 
 /* ------------------------------------------------------------------------ */
-/* Helpers                                                                  */
-/* ------------------------------------------------------------------------ */
-
-int pstrhttp__ctx_strdup(
-    pstrhttp_ctx_t *ctx, pstring_t *out, const char *str, size_t length
-) {
-    char *copy = allocate(pstrhttp__ctx_arena(ctx), length + 1);
-
-    if (!copy)
-        return ENOMEM;
-
-    if (length)
-        memcpy(copy, str, length);
-    copy[length] = '\0';
-    return pstrwrapb(out, copy, length, length) ? ENOMEM : 0;
-}
-
-static char lower(char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
-
-bool pstrhttp__casecmp(const pstring_t *a, const char *b, size_t length) {
-    const char *buf = pstrbuf(a);
-
-    if (pstrlen(a) != length)
-        return false;
-    for (size_t i = 0; i < length; i++) {
-        if (lower(buf[i]) != lower(b[i]))
-            return false;
-    }
-    return true;
-}
-
-/* ------------------------------------------------------------------------ */
 /* Exchange start                                                           */
 /* ------------------------------------------------------------------------ */
 
@@ -217,7 +186,7 @@ static int route(pstrhttp_ctx_t *ctx) {
         ctx->invalid = "Invalid request target";
         return 0;
     }
-    pstrwrapb(&ctx->path, path, outLength, outLength);
+    ctx->path = pstrhttp__slice(path, outLength);
 
     if (srv->maxParams) {
         ctx->params = allocate(
@@ -237,20 +206,6 @@ static int route(pstrhttp_ctx_t *ctx) {
     return 0;
 }
 
-/* Strict `Content-Length`: digits only, repeated values must agree. */
-static bool parse_length(const pstring_t *value, uint64_t *out) {
-    const char *buf = pstrbuf(value);
-    size_t length = pstrlen(value);
-
-    if (length == 0)
-        return false;
-    for (size_t i = 0; i < length; i++) {
-        if (buf[i] < '0' || buf[i] > '9')
-            return false;
-    }
-    return pstrtouint64(out, value, NULL, 10) == 0;
-}
-
 static void detect_body(pstrhttp_ctx_t *ctx) {
     bool chunked = false;
 
@@ -258,7 +213,9 @@ static void detect_body(pstrhttp_ctx_t *ctx) {
         uint64_t length;
 
         if (pstrhttp__casecmp(&h->name, "Content-Length", 14)) {
-            if (!parse_length(&h->value, &length)
+            if (!pstrhttp__number(
+                    pstrbuf(&h->value), pstrlen(&h->value), &length
+                )
                 || (ctx->hasLength && length != ctx->contentLength)) {
                 ctx->invalid = "Invalid Content-Length";
                 break;
@@ -399,6 +356,13 @@ void pstrhttp__orphan_add(pstrhttp_t *srv) {
     pf_mtx_unlock(&srv->orphanLock);
 }
 
+void pstrhttp__orphan_remove(pstrhttp_t *srv) {
+    pf_mtx_lock(&srv->orphanLock);
+    if (--srv->orphans == 0)
+        pf_cnd_broadcast(&srv->orphanCond);
+    pf_mtx_unlock(&srv->orphanLock);
+}
+
 void pstrhttp__orphan_done(pstrhttp_ctx_t *ctx) {
     pstrhttp_t *srv = ctx->srv;
 
@@ -406,11 +370,7 @@ void pstrhttp__orphan_done(pstrhttp_ctx_t *ctx) {
         pstrhttp__stream_done(ctx->stream);
     else
         ctx_put(ctx);
-
-    pf_mtx_lock(&srv->orphanLock);
-    if (--srv->orphans == 0)
-        pf_cnd_broadcast(&srv->orphanCond);
-    pf_mtx_unlock(&srv->orphanLock);
+    pstrhttp__orphan_remove(srv);
 }
 
 void pstrhttp__orphans_wait(pstrhttp_t *srv) {
@@ -448,9 +408,6 @@ PSTR_API int pstrhttp_aborted(pstrhttp_ctx_t *ctx) {
 }
 
 PSTR_API void *pstrhttp_get(pstrhttp_ctx_t *ctx, const pstrhttp_key_t *key) {
-    pstrhttp__key k = key;
-    void **value;
-
     if (!ctx || !key)
         return NULL;
 
@@ -461,8 +418,7 @@ PSTR_API void *pstrhttp_get(pstrhttp_ctx_t *ctx, const pstrhttp_key_t *key) {
         }
     }
 
-    value = dictptr(ctx->route->values, &k);
-    return value ? *value : NULL;
+    return pstrhttp__route_value(ctx->route, key);
 }
 
 PSTR_API int pstrhttp_ctx_set(
@@ -527,10 +483,7 @@ static bool valid_request_id(const pstring_t *id) {
         return false;
 
     for (size_t i = 0; i < length; i++) {
-        char c = buf[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-              || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':'
-              || c == '-'))
+        if (!pstrhttp__is_alnum_or(buf[i], "._:-"))
             return false;
     }
     return true;

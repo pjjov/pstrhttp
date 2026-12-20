@@ -10,6 +10,7 @@
     ignores, so users don't need to check return values. */
 
 #include "internal.h"
+#include "syntax.h"
 
 #include <errno.h>
 #include <string.h>
@@ -38,20 +39,6 @@ void pstrhttp__tree_free(pstrhttp_t *srv) {
         VECFOREACH_REV(srv->nodes, it) { free_values(*it); }
     }
     free_values(&srv->root);
-}
-
-int pstrhttp__strdup(
-    pstrhttp_t *srv, pstring_t *out, const char *str, size_t length
-) {
-    char *copy = allocate(pstrhttp__arena(srv), length + 1);
-
-    if (!copy)
-        return ENOMEM;
-
-    if (length)
-        memcpy(copy, str, length);
-    copy[length] = '\0';
-    return pstrwrapb(out, copy, length, length) ? ENOMEM : 0;
 }
 
 void pstrhttp__node_path(const pstrhttp_node_t *node, char *out, size_t size) {
@@ -96,7 +83,7 @@ void pstrhttp__node_path(const pstrhttp_node_t *node, char *out, size_t size) {
 /* Returns the server if `node` accepts builder calls. Calls after an
    error are ignored silently; calls after initialization are logged but
    don't change the server, which is already open. */
-static pstrhttp_t *usable(pstrhttp_node_t *node, const char *fn) {
+pstrhttp_t *pstrhttp__usable(pstrhttp_node_t *node, const char *fn) {
     pstrhttp_t *srv;
 
     if (!node)
@@ -120,12 +107,12 @@ static pstrhttp_t *usable(pstrhttp_node_t *node, const char *fn) {
 }
 
 /* Result of a builder call that was ignored. */
-static int sticky(pstrhttp_node_t *node) {
+int pstrhttp__sticky(pstrhttp_node_t *node) {
     return node && node->srv->error ? node->srv->error : EINVAL;
 }
 
 /* Records a builder error with the call and the node's path. */
-static int fail_at(
+int pstrhttp__fail_at(
     pstrhttp_node_t *node, int error, const char *fn, const char *why
 ) {
     char path[PATH_MAX_MSG];
@@ -164,21 +151,23 @@ static pstrhttp_node_t *new_node(
 
     if (parent->kind != PSTRHTTP__NODE_ROOT
         && parent->kind != PSTRHTTP__NODE_GROUP) {
-        fail_at(parent, EINVAL, fn, "only the root and groups have children");
+        pstrhttp__fail_at(
+            parent, EINVAL, fn, "only the root and groups have children"
+        );
         return &srv->dead;
     }
 
     if (pstrhttp__pattern_check(
             prefix ? prefix : "", length, allowRest, &why
         )) {
-        fail_at(parent, EINVAL, fn, why);
+        pstrhttp__fail_at(parent, EINVAL, fn, why);
         return &srv->dead;
     }
 
     node = zallocate(pstrhttp__arena(srv), sizeof(*node));
     if (!node || pstrhttp__strdup(srv, &node->prefix, prefix, length)
         || vecpush(srv->nodes, &node, 1)) {
-        fail_at(parent, ENOMEM, fn, "out of memory");
+        pstrhttp__fail_at(parent, ENOMEM, fn, "out of memory");
         return &srv->dead;
     }
 
@@ -195,7 +184,7 @@ static pstrhttp_node_t *new_node(
 PSTR_API pstrhttp_node_t *pstrhttp_group(
     pstrhttp_node_t *parent, const char *prefix
 ) {
-    pstrhttp_t *srv = usable(parent, "pstrhttp_group");
+    pstrhttp_t *srv = pstrhttp__usable(parent, "pstrhttp_group");
 
     if (!srv)
         return parent ? &parent->srv->dead : NULL;
@@ -211,7 +200,7 @@ PSTR_API pstrhttp_node_t *pstrhttp_mount(
     pstrhttp_init_fn *init,
     void *user
 ) {
-    pstrhttp_t *srv = usable(parent, "pstrhttp_mount");
+    pstrhttp_t *srv = pstrhttp__usable(parent, "pstrhttp_mount");
     pstrhttp_node_t *group;
     int rc;
 
@@ -219,7 +208,7 @@ PSTR_API pstrhttp_node_t *pstrhttp_mount(
         return parent ? &parent->srv->dead : NULL;
 
     if (!init) {
-        fail_at(parent, EINVAL, "pstrhttp_mount", "no init callback");
+        pstrhttp__fail_at(parent, EINVAL, "pstrhttp_mount", "no init callback");
         return &srv->dead;
     }
 
@@ -231,9 +220,9 @@ PSTR_API pstrhttp_node_t *pstrhttp_mount(
 
     rc = init(group, user);
     if (rc > 0)
-        fail_at(group, rc, "pstrhttp_mount", strerror(rc));
+        pstrhttp__fail_at(group, rc, "pstrhttp_mount", strerror(rc));
     else if (rc < 0)
-        fail_at(
+        pstrhttp__fail_at(
             group,
             EINVAL,
             "pstrhttp_mount",
@@ -250,18 +239,20 @@ PSTR_API pstrhttp_node_t *pstrhttp_route(
     const char *path,
     pstrhttp_fn *handler
 ) {
-    pstrhttp_t *srv = usable(parent, "pstrhttp_route");
+    pstrhttp_t *srv = pstrhttp__usable(parent, "pstrhttp_route");
     pstrhttp_node_t *node;
 
     if (!srv)
         return parent ? &parent->srv->dead : NULL;
 
     if (!handler) {
-        fail_at(parent, EINVAL, "pstrhttp_route", "no handler");
+        pstrhttp__fail_at(parent, EINVAL, "pstrhttp_route", "no handler");
         return &srv->dead;
     }
     if ((methods & PSTRHTTP_ANY) == 0 || (methods & ~(unsigned)PSTRHTTP_ANY)) {
-        fail_at(parent, EINVAL, "pstrhttp_route", "invalid method mask");
+        pstrhttp__fail_at(
+            parent, EINVAL, "pstrhttp_route", "invalid method mask"
+        );
         return &srv->dead;
     }
 
@@ -276,13 +267,13 @@ PSTR_API pstrhttp_node_t *pstrhttp_route(
 PSTR_API int pstrhttp_routes(
     pstrhttp_node_t *parent, const struct pstrhttp_route_def *defs
 ) {
-    pstrhttp_t *srv = usable(parent, "pstrhttp_routes");
+    pstrhttp_t *srv = pstrhttp__usable(parent, "pstrhttp_routes");
 
     if (!srv)
-        return sticky(parent);
+        return pstrhttp__sticky(parent);
 
     if (!defs)
-        return fail_at(parent, EINVAL, "pstrhttp_routes", "no table");
+        return pstrhttp__fail_at(parent, EINVAL, "pstrhttp_routes", "no table");
 
     for (; defs->path || defs->handler || defs->methods; defs++) {
         pstrhttp_node_t *node;
@@ -296,16 +287,18 @@ PSTR_API int pstrhttp_routes(
 }
 
 PSTR_API int pstrhttp_name(pstrhttp_node_t *node, const char *name) {
-    pstrhttp_t *srv = usable(node, "pstrhttp_name");
+    pstrhttp_t *srv = pstrhttp__usable(node, "pstrhttp_name");
 
     if (!srv)
-        return node && node->srv->error ? node->srv->error : EINVAL;
+        return pstrhttp__sticky(node);
 
     if (!name)
-        return fail_at(node, EINVAL, "pstrhttp_name", "no name");
+        return pstrhttp__fail_at(node, EINVAL, "pstrhttp_name", "no name");
 
     if (pstrhttp__strdup(srv, &node->name, name, strlen(name)))
-        return fail_at(node, ENOMEM, "pstrhttp_name", "out of memory");
+        return pstrhttp__fail_at(
+            node, ENOMEM, "pstrhttp_name", "out of memory"
+        );
 
     return 0;
 }
@@ -313,14 +306,14 @@ PSTR_API int pstrhttp_name(pstrhttp_node_t *node, const char *name) {
 PSTR_API pstrhttp_node_t *pstrhttp_static(
     pstrhttp_node_t *parent, const char *prefix, const char *dir, unsigned flags
 ) {
-    pstrhttp_t *srv = usable(parent, "pstrhttp_static");
+    pstrhttp_t *srv = pstrhttp__usable(parent, "pstrhttp_static");
     pstrhttp_node_t *node;
 
     if (!srv)
         return parent ? &parent->srv->dead : NULL;
 
     if (!dir || !*dir) {
-        fail_at(parent, EINVAL, "pstrhttp_static", "no directory");
+        pstrhttp__fail_at(parent, EINVAL, "pstrhttp_static", "no directory");
         return &srv->dead;
     }
 
@@ -331,7 +324,7 @@ PSTR_API pstrhttp_node_t *pstrhttp_static(
         return node;
 
     if (pstrhttp__strdup(srv, &node->dir, dir, strlen(dir))) {
-        fail_at(parent, ENOMEM, "pstrhttp_static", "out of memory");
+        pstrhttp__fail_at(parent, ENOMEM, "pstrhttp_static", "out of memory");
         return &srv->dead;
     }
 
@@ -343,14 +336,14 @@ PSTR_API pstrhttp_node_t *pstrhttp_static(
 PSTR_API pstrhttp_node_t *pstrhttp_ws(
     pstrhttp_node_t *parent, const char *path, const struct pstrhttp_ws_vt *vt
 ) {
-    pstrhttp_t *srv = usable(parent, "pstrhttp_ws");
+    pstrhttp_t *srv = pstrhttp__usable(parent, "pstrhttp_ws");
     pstrhttp_node_t *node;
 
     if (!srv)
         return parent ? &parent->srv->dead : NULL;
 
     if (!vt || !vt->message) {
-        fail_at(parent, EINVAL, "pstrhttp_ws", "no message callback");
+        pstrhttp__fail_at(parent, EINVAL, "pstrhttp_ws", "no message callback");
         return &srv->dead;
     }
 
@@ -360,18 +353,6 @@ PSTR_API pstrhttp_node_t *pstrhttp_ws(
         node->ws = vt;
     }
     return node;
-}
-
-pstrhttp_t *pstrhttp__usable(pstrhttp_node_t *node, const char *call) {
-    return usable(node, call);
-}
-
-int pstrhttp__sticky(pstrhttp_node_t *node) { return sticky(node); }
-
-int pstrhttp__fail_at(
-    pstrhttp_node_t *node, int error, const char *call, const char *why
-) {
-    return fail_at(node, error, call, why);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -385,17 +366,17 @@ int pstrhttp__use(
     void *data,
     const char *call
 ) {
-    pstrhttp_t *srv = usable(node, call);
+    pstrhttp_t *srv = pstrhttp__usable(node, call);
     pstrhttp__hook h = { hook, data };
 
     if (!srv)
-        return sticky(node);
+        return pstrhttp__sticky(node);
 
     if ((unsigned)phase > PSTRHTTP_PHASE_ERROR || !hook)
-        return fail_at(node, EINVAL, call, "invalid phase or hook");
+        return pstrhttp__fail_at(node, EINVAL, call, "invalid phase or hook");
 
     if (lazy_vecs(node) || vecpush(node->hooks[phase], &h, 1))
-        return fail_at(node, ENOMEM, call, "out of memory");
+        return pstrhttp__fail_at(node, ENOMEM, call, "out of memory");
 
     return 0;
 }
@@ -407,10 +388,10 @@ PSTR_API int pstrhttp_use(
 }
 
 PSTR_API int pstrhttp_body_limit(pstrhttp_node_t *node, size_t limit) {
-    pstrhttp_t *srv = usable(node, "pstrhttp_body_limit");
+    pstrhttp_t *srv = pstrhttp__usable(node, "pstrhttp_body_limit");
 
     if (!srv)
-        return sticky(node);
+        return pstrhttp__sticky(node);
 
     node->hasBodyLimit = true;
     node->bodyLimit = limit;
@@ -424,15 +405,17 @@ static int body_mode(
     size_t limit,
     const char *name
 ) {
-    pstrhttp_t *srv = usable(node, name);
+    pstrhttp_t *srv = pstrhttp__usable(node, name);
 
     if (!srv)
-        return sticky(node);
+        return pstrhttp__sticky(node);
 
     if (node->kind != PSTRHTTP__NODE_ROUTE)
-        return fail_at(node, EINVAL, name, "only routes receive bodies");
+        return pstrhttp__fail_at(
+            node, EINVAL, name, "only routes receive bodies"
+        );
     if (!fn)
-        return fail_at(node, EINVAL, name, "no callback");
+        return pstrhttp__fail_at(node, EINVAL, name, "no callback");
 
     node->bodyMode = mode;
     node->bodyFn = fn;
@@ -474,26 +457,26 @@ PSTR_API int pstrhttp_set(
     void *value,
     pstrhttp_free_fn *free
 ) {
-    pstrhttp_t *srv = usable(node, "pstrhttp_set");
+    pstrhttp_t *srv = pstrhttp__usable(node, "pstrhttp_set");
     pstrhttp__value entry = { key, value, free };
 
     if (!srv) {
         /* Ownership passes to the server even when the call fails. */
         if (free)
             free(value);
-        return sticky(node);
+        return pstrhttp__sticky(node);
     }
 
     if (!key) {
         if (free)
             free(value);
-        return fail_at(node, EINVAL, "pstrhttp_set", "no key");
+        return pstrhttp__fail_at(node, EINVAL, "pstrhttp_set", "no key");
     }
 
     if (lazy_vecs(node)) {
         if (free)
             free(value);
-        return fail_at(node, ENOMEM, "pstrhttp_set", "out of memory");
+        return pstrhttp__fail_at(node, ENOMEM, "pstrhttp_set", "out of memory");
     }
 
     VECFOREACH(node->values, it) {
@@ -508,7 +491,7 @@ PSTR_API int pstrhttp_set(
     if (vecpush(node->values, &entry, 1)) {
         if (free)
             free(value);
-        return fail_at(node, ENOMEM, "pstrhttp_set", "out of memory");
+        return pstrhttp__fail_at(node, ENOMEM, "pstrhttp_set", "out of memory");
     }
 
     return 0;
@@ -517,17 +500,19 @@ PSTR_API int pstrhttp_set(
 PSTR_API int pstrhttp_require(
     pstrhttp_node_t *node, const pstrhttp_key_t *key
 ) {
-    pstrhttp_t *srv = usable(node, "pstrhttp_require");
+    pstrhttp_t *srv = pstrhttp__usable(node, "pstrhttp_require");
     pstrhttp__key k = key;
 
     if (!srv)
-        return sticky(node);
+        return pstrhttp__sticky(node);
 
     if (!key)
-        return fail_at(node, EINVAL, "pstrhttp_require", "no key");
+        return pstrhttp__fail_at(node, EINVAL, "pstrhttp_require", "no key");
 
     if (lazy_vecs(node) || vecpush(node->required, &k, 1))
-        return fail_at(node, ENOMEM, "pstrhttp_require", "out of memory");
+        return pstrhttp__fail_at(
+            node, ENOMEM, "pstrhttp_require", "out of memory"
+        );
 
     return 0;
 }

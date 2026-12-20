@@ -20,12 +20,14 @@
 */
 
 #include "internal.h"
+#include "syntax.h"
 
 #include <cpolyfill/fs.h>
 #include <cpolyfill/io.h>
 #include <cpolyfill/time.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <pstring/encoding.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -95,8 +97,7 @@ static const char *content_type(const char *name) {
         return "application/octet-stream";
 
     for (size_t i = 0; i <= n; i++) {
-        char c = dot[1 + i];
-        ext[i] = c >= 'A' && c <= 'Z' ? c + 32 : c;
+        ext[i] = (char)pf_tolower(dot[1 + i]);
     }
     m = bsearch(
         ext, mimes, sizeof(mimes) / sizeof(*mimes), sizeof(*mimes), mime_cmp
@@ -139,7 +140,7 @@ void pstrhttp__http_date(time_t t, char out[64]) {
 static bool digits(const char *s, int n, int *out) {
     *out = 0;
     for (int i = 0; i < n; i++) {
-        if (s[i] < '0' || s[i] > '9')
+        if (!pf_isdigit(s[i]))
             return false;
         *out = *out * 10 + (s[i] - '0');
     }
@@ -247,7 +248,7 @@ static bool number(const char **s, const char *end, uint64_t *out) {
     const char *start = *s;
 
     *out = 0;
-    while (*s < end && **s >= '0' && **s <= '9') {
+    while (*s < end && pf_isdigit(**s)) {
         uint64_t d = (uint64_t)(**s - '0');
         if (*out > (UINT64_MAX - d) / 10)
             return false;
@@ -265,12 +266,7 @@ static enum range parse_range(
     uint64_t a = 0, b = 0;
     bool hasA, hasB;
 
-    pstring_t unit;
-
-    if (pstrlen(value) < 6)
-        return RANGE_NONE;
-    pstrwrapb(&unit, (char *)s, 6, 6);
-    if (!pstrhttp__casecmp(&unit, "bytes=", 6))
+    if (pstrlen(value) < 6 || !pstrhttp__same(s, 6, "bytes="))
         return RANGE_NONE;
     s += 6;
 
@@ -337,9 +333,8 @@ PSTR_API int pstrhttp_send_fd(
 /* `Content-Disposition: attachment` with an ASCII fallback name and the
    UTF-8 name percent-encoded (RFC 6266). */
 static int disposition(pstrhttp_ctx_t *ctx, const char *name) {
-    static const char hex[] = "0123456789ABCDEF";
     const char *base = strrchr(name, '/');
-    pstring_t v = { 0 };
+    pstring_t v = { 0 }, text;
     int rc;
 
     base = base ? base + 1 : name;
@@ -354,16 +349,9 @@ static int disposition(pstrhttp_ctx_t *ctx, const char *name) {
     }
     if (!rc)
         rc = pstrcats(&v, "\"; filename*=UTF-8''", 0);
-    for (const char *p = base; !rc && *p; p++) {
-        unsigned char c = (unsigned char)*p;
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-            || (c >= '0' && c <= '9') || strchr("!#$&+-.^_`|~", c)) {
-            rc = pstrcatb(&v, (const char *)&c, 1);
-        } else {
-            char esc[3] = { '%', hex[c >> 4], hex[c & 15] };
-            rc = pstrcatb(&v, esc, 3);
-        }
-    }
+    text = pstrhttp__slice(base, strlen(base));
+    if (!rc)
+        rc = pstrenc_url(&v, &text);
     if (!rc)
         rc = pstrhttp__add_header(
             ctx, "Content-Disposition", 19, pstrbuf(&v), pstrlen(&v)

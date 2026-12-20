@@ -734,6 +734,32 @@ static int test_defer(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+static int interim(pstrhttp_ctx_t *ctx) {
+    return pstrhttp_send(ctx, 102, NULL, "text", 4);
+}
+
+static int interim_init(pstrhttp_node_t *root, void *user) {
+    (void)user;
+    pstrhttp_route(root, PSTRHTTP_GET, "/", interim);
+    return 0;
+}
+
+/* Interim statuses can't end an exchange, with any backend. */
+static int test_interim_status(int seed, int i) {
+    struct pstrhttp_response res;
+    int error = 0;
+    pstrhttp_t *srv = test_build(interim_init, NULL, NULL, &error);
+    (void)seed, (void)i;
+
+    PF_ASSERT_ALWAYS_EQ(error, 0);
+    PF_ASSERT_ALWAYS_EQ(test_request(srv, "GET", "/", NULL, &res), 0);
+    PF_ASSERT_ALWAYS_EQ(res.status, 500);
+    PF_ASSERT_ALWAYS(test_body_is(&res, ""));
+    pstrhttp_response_free(&res);
+    test_free(srv);
+    return PF_TEST_PASS;
+}
+
 static int test_dispatch_args(int seed, int i) {
     struct setup s = { 0 };
     struct pstrhttp_request req = { 0 };
@@ -766,6 +792,7 @@ const pf_test_t pipeline_tests[] = {
     { test_suspend, "suspend" },
     { test_pool_reuse, "pool_reuse" },
     { test_defer, "defer" },
+    { test_interim_status, "interim_status" },
     { test_dispatch_args, "dispatch_args" },
     { 0 },
 };

@@ -370,13 +370,7 @@ PSTR_API void pstrhttp_ws_set_data(pstrhttp_ws_t *ws, void *data) {
 }
 
 PSTR_API void *pstrhttp_ws_get(pstrhttp_ws_t *ws, const pstrhttp_key_t *key) {
-    pstrhttp__key k = key;
-    void **value;
-
-    if (!ws || !key)
-        return NULL;
-    value = dictptr(ws->route->values, &k);
-    return value ? *value : NULL;
+    return ws && key ? pstrhttp__route_value(ws->route, key) : NULL;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -387,32 +381,14 @@ PSTR_API void *pstrhttp_ws_get(pstrhttp_ws_t *ws, const pstrhttp_key_t *key) {
 static bool has_token(
     pstrhttp_ctx_t *ctx, const char *name, const char *token
 ) {
-    size_t length = strlen(token);
     const pstring_t *h;
 
     for (size_t i = 0; (h = pstrhttp_header(ctx, name, i)); i++) {
         const char *p = pstrbuf(h), *end = p + pstrlen(h);
+        pstring_t item;
 
-        while (p < end) {
-            const char *start, *stop;
-            pstring_t t;
-
-            while (p < end && (*p == ' ' || *p == '\t' || *p == ','))
-                p++;
-            start = p;
-            while (p < end && *p != ',')
-                p++;
-            stop = p;
-            while (stop > start && (stop[-1] == ' ' || stop[-1] == '\t'))
-                stop--;
-
-            pstrwrapb(
-                &t,
-                (char *)start,
-                (size_t)(stop - start),
-                (size_t)(stop - start)
-            );
-            if (pstrhttp__casecmp(&t, token, length))
+        while (pstrhttp__next_item(&p, end, &item)) {
+            if (pstrhttp__casecmp(&item, token, strlen(token)))
                 return true;
         }
     }
@@ -632,7 +608,7 @@ static void finish(pstrhttp_ws_t *ws, int code) {
     listpush(graveyard(l), ws);
 
     if (ws->opened && ws->vt->close) {
-        pstrwrapb(&text, (char *)reason, reasonLength, reasonLength);
+        text = pstrhttp__slice(reason, reasonLength);
         ws->vt->close(ws, code, &text);
     }
 }
@@ -840,7 +816,7 @@ static void start(struct pstrhttp__wsloop *l, pstrhttp_ws_t *ws, uint64_t now) {
         /* Shutdown began: no new connections. */
         queue_close(ws, PSTRHTTP__WS_GOING_AWAY, NULL, 0);
     } else if (ws->vt->open && (rc = ws->vt->open(ws, ctx)) != 0) {
-        queue_close(ws, 1008, NULL, 0);
+        queue_close(ws, PSTRHTTP__WS_POLICY, NULL, 0);
     } else {
         ws->opened = true;
     }

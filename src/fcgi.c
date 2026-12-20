@@ -8,6 +8,7 @@
 /*  FastCGI parsing, see fcgi.h. */
 
 #include "fcgi.h"
+#include "syntax.h"
 
 #include <string.h>
 
@@ -118,8 +119,8 @@ bool pstrhttp__fcgi_pair(
         || v > left - n)
         return false;
 
-    pstrwrapb(name, (char *)p, n, n);
-    pstrwrapb(value, (char *)p + n, v, v);
+    *name = pstrhttp__slice((const char *)p, n);
+    *value = pstrhttp__slice((const char *)p + n, v);
     *in = (const char *)p + n + v;
     *length = left - n - v;
     return true;
@@ -140,28 +141,10 @@ static bool is(const pstring_t *s, const char *text) {
     return pstrlen(s) == n && memcmp(pstrbuf(s), text, n) == 0;
 }
 
-static bool is_alnum(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-        || (c >= '0' && c <= '9');
-}
-
-static bool is_token(char c) {
-    return is_alnum(c) || (c && strchr("!#$%&'*+-.^_`|~", c));
-}
-
-static bool valid_value(const pstring_t *s) {
-    for (size_t i = 0; i < pstrlen(s); i++) {
-        unsigned char c = (unsigned char)pstrbuf(s)[i];
-        if ((c < 0x20 && c != '\t') || c == 0x7F)
-            return false;
-    }
-    return true;
-}
-
 static int add_header(
     struct pstrhttp__fcgi_request *req, pstring_t name, const pstring_t *value
 ) {
-    if (!valid_value(value))
+    if (!pstrhttp__is_value(pstrbuf(value), pstrlen(value)))
         return 400;
     if (req->count == PSTRHTTP__FCGI_HEADERS_MAX)
         return 431;
@@ -189,7 +172,7 @@ static int add_http(
     for (size_t i = 0; i < n; i++) {
         char c = in[i];
 
-        if (!is_token(c))
+        if (!pstrhttp__is_tchar(c))
             return 400;
         if (c == '_')
             c = '-';
@@ -202,7 +185,7 @@ static int add_http(
     }
     *text += n;
 
-    pstrwrapb(&h, out, n, n);
+    h = pstrhttp__slice(out, n);
     /* CONTENT_TYPE and CONTENT_LENGTH say the same. */
     if (is(&h, "Content-Type") || is(&h, "Content-Length"))
         return 0;
@@ -215,34 +198,10 @@ static int add_http(
     return add_header(req, h, value);
 }
 
-static bool parse_length(const pstring_t *s, uint64_t *out) {
-    uint64_t n = 0;
-
-    for (size_t i = 0; i < pstrlen(s); i++) {
-        char c = pstrbuf(s)[i];
-        if (c < '0' || c > '9' || n > (UINT64_MAX - 9) / 10)
-            return false;
-        n = n * 10 + (uint64_t)(c - '0');
-    }
-    *out = n;
-    return true;
-}
-
 /* Escapes a decoded path again. */
 static char *put_path(char *out, const pstring_t *path) {
-    static const char digits[] = "0123456789ABCDEF";
-
-    for (size_t i = 0; i < pstrlen(path); i++) {
-        unsigned char c = (unsigned char)pstrbuf(path)[i];
-
-        if (is_alnum((char)c) || (c && strchr("/-._~!$&'()*+,;=:@", c))) {
-            *out++ = (char)c;
-        } else {
-            *out++ = '%';
-            *out++ = digits[c >> 4];
-            *out++ = digits[c & 15];
-        }
-    }
+    for (size_t i = 0; i < pstrlen(path); i++)
+        out = pstrhttp__escape(out, pstrbuf(path)[i], PSTRHTTP__PATH_SAFE);
     return out;
 }
 
@@ -258,7 +217,7 @@ int pstrhttp__fcgi_parse(
     req->count = 0;
     req->secure = req->unsized = req->hasLength = false;
     req->length = 0;
-    pstrwrapb(&req->method, "", 0, 0);
+    req->method = pstrhttp__slice("", 0);
     req->target = req->remoteAddr = req->method;
     type = size = script = path = query = req->method;
 
@@ -294,12 +253,8 @@ int pstrhttp__fcgi_parse(
         }
     }
 
-    if (!pstrlen(&req->method))
+    if (!pstrhttp__is_token(pstrbuf(&req->method), pstrlen(&req->method)))
         return 400;
-    for (size_t i = 0; i < pstrlen(&req->method); i++) {
-        if (!is_token(pstrbuf(&req->method)[i]))
-            return 400;
-    }
 
     if (pstrlen(&type)) {
         pstrwrap(&name, "Content-Type", 0, 0);
@@ -309,7 +264,7 @@ int pstrhttp__fcgi_parse(
     }
     /* Empty means there is none. */
     if (pstrlen(&size)) {
-        if (!parse_length(&size, &req->length))
+        if (!pstrhttp__number(pstrbuf(&size), pstrlen(&size), &req->length))
             return 400;
         req->hasLength = true;
         req->unsized = false;
@@ -336,9 +291,9 @@ int pstrhttp__fcgi_parse(
             memcpy(out, pstrbuf(&query), pstrlen(&query));
             out += pstrlen(&query);
         }
-        pstrwrapb(
-            &req->target, text, (size_t)(out - text), (size_t)(out - text)
-        );
+        req->target = pstrhttp__slice(text, (size_t)(out - text));
     }
-    return valid_value(&req->target) ? 0 : 400;
+    return pstrhttp__is_value(pstrbuf(&req->target), pstrlen(&req->target))
+        ? 0
+        : 400;
 }

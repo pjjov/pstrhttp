@@ -16,6 +16,7 @@
 */
 
 #include "multipart.h"
+#include "syntax.h"
 
 #include <cpolyfill/errno.h>
 #include <errno.h>
@@ -37,27 +38,8 @@ enum {
 /* Tokens and parameters                                                    */
 /* ------------------------------------------------------------------------ */
 
-static bool is_tchar(unsigned char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-        || (c >= '0' && c <= '9') || (c && strchr("!#$%&'*+-.^_`|~", c));
-}
-
-static bool is_ows(char c) { return c == ' ' || c == '\t'; }
-
-static char lower(char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
-
-static bool ieq(const char *a, size_t length, const char *b) {
-    if (strlen(b) != length)
-        return false;
-    for (size_t i = 0; i < length; i++) {
-        if (lower(a[i]) != b[i])
-            return false;
-    }
-    return true;
-}
-
 static void skip_ows(const char **in, size_t *left) {
-    while (*left && is_ows(**in))
+    while (*left && pstrhttp__is_space(**in))
         ++*in, --*left;
 }
 
@@ -65,7 +47,7 @@ static void skip_ows(const char **in, size_t *left) {
 static size_t token(const char **in, size_t *left) {
     size_t n = 0;
 
-    while (n < *left && is_tchar((unsigned char)(*in)[n]))
+    while (n < *left && pstrhttp__is_tchar((*in)[n]))
         n++;
     *in += n;
     *left -= n;
@@ -107,7 +89,7 @@ int pstrhttp__mp_param(
     ++*in, --*left;
     *value = *in;
     for (size_t i = 0; i < *left; i++) {
-        unsigned char c = (unsigned char)(*in)[i];
+        char c = (*in)[i];
 
         if (c == '"') {
             *valueLength = i;
@@ -118,10 +100,10 @@ int pstrhttp__mp_param(
         if (c == '\\') {
             if (++i == *left)
                 return -1;
-            c = (unsigned char)(*in)[i];
+            c = (*in)[i];
         }
         /* qdtext and quoted-pair: no controls but HTAB. */
-        if ((c < 0x20 && c != '\t') || c == 0x7f)
+        if (!pstrhttp__is_text(c))
             return -1;
     }
     return -1; /* Unterminated */
@@ -136,19 +118,23 @@ static int copy_value(
     size_t length,
     bool quoted
 ) {
-    char *copy = allocate(mp->alloc, length + 1);
+    char *copy;
     size_t n = 0;
 
-    if (!copy)
+    if (pstrhttp__copy(mp->alloc, out, value, length))
         return ENOMEM;
+    if (!quoted)
+        return 0;
 
+    copy = pstrbuf(out);
     for (size_t i = 0; i < length; i++) {
-        if (quoted && value[i] == '\\')
+        if (copy[i] == '\\')
             i++;
-        copy[n++] = value[i];
+        copy[n++] = copy[i];
     }
     copy[n] = '\0';
-    return pstrwrapb(out, copy, n, n) ? ENOMEM : 0;
+    *out = pstrhttp__slice(copy, n);
+    return 0;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -161,9 +147,7 @@ static bool valid_boundary(const char *b, size_t length) {
         return false;
 
     for (size_t i = 0; i < length; i++) {
-        char c = b[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-              || (c >= '0' && c <= '9') || strchr("'()+_,-./:=? ", c)))
+        if (!pstrhttp__is_alnum_or(b[i], "'()+_,-./:=? "))
             return false;
     }
     return true;
@@ -197,14 +181,14 @@ int pstrhttp__mp_init(
         return ENOTSUP;
     in++, left--;
     typeLength += 1 + token(&in, &left);
-    if (!ieq(type, typeLength, "multipart/form-data"))
+    if (!pstrhttp__same(type, typeLength, "multipart/form-data"))
         return ENOTSUP;
 
     while ((rc = pstrhttp__mp_param(
                 &in, &left, &name, &nameLength, &value, &valueLength, &quoted
             ))
            > 0) {
-        if (ieq(name, nameLength, "boundary")) {
+        if (pstrhttp__same(name, nameLength, "boundary")) {
             /* Boundary characters never need escaping. */
             if (boundary || (quoted && memchr(value, '\\', valueLength)))
                 return EBADMSG;
@@ -250,7 +234,7 @@ static int disposition(struct pstrhttp__mp *mp, const char *in, size_t left) {
     mp->hasDisposition = true;
 
     typeLength = token(&in, &left);
-    if (!ieq(type, typeLength, "form-data"))
+    if (!pstrhttp__same(type, typeLength, "form-data"))
         return EBADMSG;
 
     while ((rc = pstrhttp__mp_param(
@@ -260,9 +244,9 @@ static int disposition(struct pstrhttp__mp *mp, const char *in, size_t left) {
         pstring_t *out = NULL;
         bool *seen = NULL;
 
-        if (ieq(name, nameLength, "name"))
+        if (pstrhttp__same(name, nameLength, "name"))
             out = &mp->name, seen = &hasName;
-        else if (ieq(name, nameLength, "filename"))
+        else if (pstrhttp__same(name, nameLength, "filename"))
             out = &mp->filename, seen = &hasFilename;
         else
             continue; /* filename*, size, ...: not used */
@@ -302,14 +286,13 @@ static int header_line(struct pstrhttp__mp *mp) {
     in++, left--;
     skip_ows(&in, &left);
     end = in + left;
-    while (end > in && is_ows(end[-1]))
-        end--;
+    pstrhttp__trim(&in, &end);
     left = (size_t)(end - in);
 
-    if (ieq(name, nameLength, "content-disposition"))
+    if (pstrhttp__same(name, nameLength, "content-disposition"))
         return disposition(mp, in, left);
 
-    if (ieq(name, nameLength, "content-type")) {
+    if (pstrhttp__same(name, nameLength, "content-type")) {
         if (mp->part.contentType)
             return EBADMSG;
         if (copy_value(mp, &mp->contentType, in, left, false))
@@ -436,7 +419,7 @@ int pstrhttp__mp_feed(
                 mp->state = MP_DASH;
             else if (c == '\r')
                 mp->state = MP_CR;
-            else if (is_ows(c))
+            else if (pstrhttp__is_space(c))
                 mp->state = MP_PADDING;
             else
                 mp->error = EBADMSG;
@@ -452,7 +435,7 @@ int pstrhttp__mp_feed(
         case MP_PADDING:
             if (c == '\r')
                 mp->state = MP_CR;
-            else if (!is_ows(c))
+            else if (!pstrhttp__is_space(c))
                 mp->error = EBADMSG;
             break;
 

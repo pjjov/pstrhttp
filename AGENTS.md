@@ -24,6 +24,8 @@ include/pstring/http/<name>.h   backend options and native handles
                                 (microhttpd, fastcgi)
 include/pstring/http/json.h     JSON helpers over pstring-serde (optional)
 src/internal.h                  private types shared by core and backends
+src/syntax.h                    slices, ASCII case, tokens, lists, numbers and
+                                escapes, inline (the parsers share them)
 src/backend.h                   private backend vtable and backend -> core calls
 src/pstrhttp.c                  lifecycle, backend selection, log, sticky errors
 src/tree.c                      builders, keyed values, destructors
@@ -207,7 +209,11 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
 - What a protocol looks like on the wire stays in its `pstrhttp__wire`;
   states, timers, limits and shutdown stay in loop.c.
 - `pstrwrap` with length 0 means `strlen`: wrap bytes from the network
-  with `pstrwrapb`.
+  with `pstrhttp__slice`.
+- Compare protocol names with `pstrhttp__same` or `pstrhttp__casecmp`
+  (ASCII), never `pstrcaseequal`, which folds Unicode. Character tests
+  and other syntax used by several parsers belong in `src/syntax.h`, which
+  stays inline so a fuzz target still compiles one parser.
 - The HTTP/1.1 parser refuses anything two implementations could read
   differently (request smuggling); don't relax it for a client.
 - `pstrhttp_stop` only touches lock-free atomics and the backend's

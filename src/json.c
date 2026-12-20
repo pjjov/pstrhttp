@@ -8,6 +8,7 @@
 /*  JSON helpers over pstring-serde. */
 
 #include "internal.h"
+#include "syntax.h"
 
 #include <cpolyfill/io.h>
 #include <errno.h>
@@ -21,22 +22,15 @@
 static bool is_json(const pstring_t *type) {
     const char *buf = pstrbuf(type);
     size_t end = 0;
-    pstring_t media, prefix, suffix;
 
-    while (end < pstrlen(type) && buf[end] != ';' && buf[end] != ' '
-           && buf[end] != '\t')
+    while (end < pstrlen(type) && buf[end] != ';'
+           && !pstrhttp__is_space(buf[end]))
         end++;
 
-    pstrwrapb(&media, (char *)buf, end, end);
-    if (pstrhttp__casecmp(&media, "application/json", 16))
+    if (pstrhttp__same(buf, end, "application/json"))
         return true;
-    if (end <= 17)
-        return false;
-
-    pstrwrapb(&prefix, (char *)buf, 12, 12);
-    pstrwrapb(&suffix, (char *)buf + end - 5, 5, 5);
-    return pstrhttp__casecmp(&prefix, "application/", 12)
-        && pstrhttp__casecmp(&suffix, "+json", 5);
+    return end > 17 && pstrhttp__same(buf, 12, "application/")
+        && pstrhttp__same(buf + end - 5, 5, "+json");
 }
 
 PSTR_API int pstrhttp_json_body(

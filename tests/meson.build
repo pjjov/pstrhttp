@@ -39,6 +39,7 @@ tests = executable(
     'server.c',
     'static.c',
     'stream.c',
+    'syntax.c',
     'tree.c',
     'worker.c',
     'wsframe.c',

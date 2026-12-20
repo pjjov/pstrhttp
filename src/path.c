@@ -9,6 +9,7 @@
     or user-supplied input: bounded loops, no recursion, no allocation. */
 
 #include "internal.h"
+#include "syntax.h"
 
 #include <errno.h>
 
@@ -20,7 +21,7 @@ int pstrhttp__next_segment(pstring_t *rest, pstring_t *seg) {
         start++;
 
     if (start == len) {
-        pstrwrapb(rest, buf + len, 0, 0);
+        *rest = pstrhttp__slice(buf + len, 0);
         return 0;
     }
 
@@ -28,14 +29,9 @@ int pstrhttp__next_segment(pstring_t *rest, pstring_t *seg) {
     while (end < len && buf[end] != '/')
         end++;
 
-    pstrwrapb(seg, buf + start, end - start, end - start);
-    pstrwrapb(rest, buf + end, len - end, len - end);
+    *seg = pstrhttp__slice(buf + start, end - start);
+    *rest = pstrhttp__slice(buf + end, len - end);
     return 1;
-}
-
-static bool is_name_char(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-        || (c >= '0' && c <= '9') || c == '_';
 }
 
 int pstrhttp__segment_parse(
@@ -67,13 +63,13 @@ int pstrhttp__segment_parse(
             return -1;
         }
         for (size_t i = 1; i < len; i++) {
-            if (!is_name_char(buf[i])) {
+            if (!pstrhttp__is_alnum_or(buf[i], "_")) {
                 *why = "parameter names may only contain letters, digits "
                        "and '_'";
                 return -1;
             }
         }
-        pstrwrapb(name, buf + 1, len - 1, len - 1);
+        *name = pstrhttp__slice(buf + 1, len - 1);
         return kind;
     }
 
@@ -83,7 +79,7 @@ int pstrhttp__segment_parse(
         return -1;
     }
 
-    pstrwrapb(name, buf, len, len);
+    *name = pstrhttp__slice(buf, len);
     return kind;
 }
 
@@ -92,7 +88,7 @@ int pstrhttp__pattern_check(
 ) {
     pstring_t rest, seg, name;
 
-    pstrwrapb(&rest, (char *)pattern, length, length);
+    rest = pstrhttp__slice(pattern, length);
     while (pstrhttp__next_segment(&rest, &seg)) {
         int kind = pstrhttp__segment_parse(&seg, &name, why);
 
@@ -115,16 +111,6 @@ int pstrhttp__pattern_check(
     }
 
     return 0;
-}
-
-static int hex_value(char c) {
-    if (c >= '0' && c <= '9')
-        return c - '0';
-    if (c >= 'a' && c <= 'f')
-        return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F')
-        return c - 'A' + 10;
-    return -1;
 }
 
 int pstrhttp__path_normalize(
@@ -160,19 +146,12 @@ int pstrhttp__path_normalize(
             char c = target[r++];
 
             if (c == '%') {
-                int hi, lo;
+                int byte = pstrhttp__unescape(target + r - 1, length - r + 1);
 
-                if (r + 2 > length)
+                if (byte <= 0 || byte == '/')
                     return EINVAL;
-                hi = hex_value(target[r]);
-                lo = hex_value(target[r + 1]);
-                if (hi < 0 || lo < 0)
-                    return EINVAL;
+                c = (char)byte;
                 r += 2;
-
-                c = (char)(hi << 4 | lo);
-                if (c == '\0' || c == '/')
-                    return EINVAL;
             } else if (c == '\0') {
                 return EINVAL;
             }

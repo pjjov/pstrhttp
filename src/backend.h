@@ -22,6 +22,7 @@
 
 #include "internal.h"
 
+#include <cpolyfill/errno.h>
 #include <cpolyfill/socket.h>
 
 /** Features a backend supports. `pstrhttp_open` fails with ENOTSUP when
@@ -130,6 +131,11 @@ extern const struct pstrhttp__backend pstrhttp__backend_http1;
 const struct pstrhttp__backend *pstrhttp__backend_find(
     enum pstrhttp_backend id
 );
+
+/** Turns a cpolyfill result into an errno code, 0 for success. */
+static inline int pstrhttp__errno(int code) {
+    return code ? pf_error_to_errno(code) : 0;
+}
 
 /* Socket helpers for backends (backend/net.c). */
 

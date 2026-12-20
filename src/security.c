@@ -13,6 +13,7 @@
 */
 
 #include "internal.h"
+#include "syntax.h"
 
 #include <cpolyfill/random.h>
 #include <cpolyfill/time.h>
@@ -103,7 +104,7 @@ PSTR_API int pstrhttp_use_security_headers(
     if (csp) {
         size_t length = strlen(csp);
 
-        if (pstrhttp__check_value(csp, length))
+        if (!pstrhttp__is_value(csp, length))
             return pstrhttp__fail_at(node, EINVAL, call, "invalid CSP");
         if (pstrhttp__strdup(srv, &copy, csp, length))
             return pstrhttp__fail_at(node, ENOMEM, call, "out of memory");
@@ -122,25 +123,6 @@ PSTR_API int pstrhttp_use_security_headers(
 /* Trusted proxies                                                          */
 /* ------------------------------------------------------------------------ */
 
-/*  With `PSTRHTTP_OPT_TRUST_PROXY`, the client address and scheme come
-    from the last element of the last `Forwarded` header (RFC 7239), or
-    without one from the last entries of `X-Forwarded-For` and
-    `X-Forwarded-Proto`: those are the ones the nearest proxy added, the
-    rest came from the client. Values that aren't IP addresses (`unknown`,
-    obfuscated identifiers, garbage) leave the connection's address.
-*/
-
-static bool is_space(char c) { return c == ' ' || c == '\t'; }
-
-static void trim(const char **p, const char **end) {
-    while (*p < *end && is_space(**p))
-        (*p)++;
-    while (*end > *p && is_space((*end)[-1]))
-        (*end)--;
-}
-
-static bool is_digit(char c) { return c >= '0' && c <= '9'; }
-
 /* Returns the last element of a list separated by `sep`, skipping
    separators in quoted strings. */
 static void last_item(const char **p, const char **end, char sep) {
@@ -156,7 +138,7 @@ static void last_item(const char **p, const char **end, char sep) {
             start = it + 1;
     }
     *p = start;
-    trim(p, end);
+    pstrhttp__trim(p, end);
 }
 
 /* Returns the last header named `name`, or NULL. */
@@ -178,7 +160,7 @@ static bool is_ipv4(const char *p, const char *end) {
 
         if (part > 0 && (p == end || *p++ != '.'))
             return false;
-        while (p < end && is_digit(*p) && digits < 3) {
+        while (p < end && pf_isdigit(*p) && digits < 3) {
             value = value * 10 + (unsigned)(*p++ - '0');
             digits++;
         }
@@ -200,10 +182,7 @@ static bool is_ipv6(const char *p, const char *end) {
 
         if (c == ':')
             colons++;
-        else if (
-            !is_digit(c) && !(c >= 'a' && c <= 'f') && !(c >= 'A' && c <= 'F')
-            && c != '.'
-        )
+        else if (!pf_isxdigit(c) && c != '.')
             return false;
     }
     return colons >= 2;
@@ -213,7 +192,7 @@ static bool is_port(const char *p, const char *end) {
     if (p == end || end - p > 5)
         return false;
     for (; p < end; p++) {
-        if (!is_digit(*p))
+        if (!pf_isdigit(*p))
             return false;
     }
     return true;
@@ -261,27 +240,17 @@ static bool unquote(const char **p, const char **end) {
     return !memchr(*p, '\\', (size_t)(*end - *p));
 }
 
-static bool equals_ci(const char *p, const char *end, const char *word) {
-    size_t length = strlen(word);
-    pstring_t s;
-
-    pstrwrapb(&s, (char *)p, (size_t)(end - p), (size_t)(end - p));
-    return pstrhttp__casecmp(&s, word, length);
-}
-
 /* Applies a scheme: https is secure, http isn't, others change nothing. */
 static void apply_proto(pstrhttp_ctx_t *ctx, const char *p, const char *end) {
-    if (equals_ci(p, end, "https"))
+    if (pstrhttp__same(p, (size_t)(end - p), "https"))
         ctx->secure = true;
-    else if (equals_ci(p, end, "http"))
+    else if (pstrhttp__same(p, (size_t)(end - p), "http"))
         ctx->secure = false;
 }
 
 static void apply_address(pstrhttp_ctx_t *ctx, const char *p, const char *end) {
     if (clean_address(&p, &end))
-        pstrwrapb(
-            &ctx->remoteAddr, (char *)p, (size_t)(end - p), (size_t)(end - p)
-        );
+        ctx->remoteAddr = pstrhttp__slice(p, (size_t)(end - p));
 }
 
 static void use_forwarded(pstrhttp_ctx_t *ctx, const pstring_t *header) {
@@ -305,7 +274,7 @@ static void use_forwarded(pstrhttp_ctx_t *ctx, const pstring_t *header) {
         if (p < end)
             p++;
 
-        trim(&pair, &pairEnd);
+        pstrhttp__trim(&pair, &pairEnd);
         eq = memchr(pair, '=', (size_t)(pairEnd - pair));
         if (!eq)
             continue;
@@ -314,13 +283,13 @@ static void use_forwarded(pstrhttp_ctx_t *ctx, const pstring_t *header) {
             const char *name = pair, *nameEnd = eq;
             const char *value = eq + 1, *valueEnd = pairEnd;
 
-            trim(&name, &nameEnd);
-            trim(&value, &valueEnd);
+            pstrhttp__trim(&name, &nameEnd);
+            pstrhttp__trim(&value, &valueEnd);
             if (!unquote(&value, &valueEnd))
                 continue;
-            if (equals_ci(name, nameEnd, "for"))
+            if (pstrhttp__same(name, (size_t)(nameEnd - name), "for"))
                 apply_address(ctx, value, valueEnd);
-            else if (equals_ci(name, nameEnd, "proto"))
+            else if (pstrhttp__same(name, (size_t)(nameEnd - name), "proto"))
                 apply_proto(ctx, value, valueEnd);
         }
     }
@@ -597,10 +566,7 @@ struct pstrhttp__cors {
 };
 
 static const struct pstrhttp__cors *cors_of(const struct pstrhttp__route *r) {
-    pstrhttp__key key = &CORS_KEY;
-    void **value = dictptr(r->values, &key);
-
-    return value ? *value : NULL;
+    return pstrhttp__route_value(r, &CORS_KEY);
 }
 
 static bool is_preflight(pstrhttp_ctx_t *ctx) {
@@ -763,7 +729,7 @@ static int copy_value(
         return 0;
 
     length = strlen(in);
-    if (length == 0 || pstrhttp__check_value(in, length))
+    if (length == 0 || !pstrhttp__is_value(in, length))
         return pstrhttp__fail_at(node, EINVAL, call, "invalid header value");
     if (pstrhttp__strdup(node->srv, &copy, in, length))
         return pstrhttp__fail_at(node, ENOMEM, call, "out of memory");
@@ -798,7 +764,7 @@ PSTR_API int pstrhttp_use_cors(
         const char *o = options->origins[i];
         size_t length = strlen(o);
 
-        if (length == 0 || pstrhttp__check_value(o, length))
+        if (length == 0 || !pstrhttp__is_value(o, length))
             return pstrhttp__fail_at(node, EINVAL, call, "invalid origin");
         if (strcmp(o, "*") == 0) {
             c->anyOrigin = true;

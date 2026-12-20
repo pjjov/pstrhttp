@@ -186,7 +186,7 @@ static bool h1_response(struct pstrhttp__conn *c) {
     }
 
     /* HEAD responses announce the body of GET. */
-    if (ctx->streaming && minor && status != 204 && status != 304
+    if (ctx->streaming && minor && pstrhttp__status_has_body(status)
         && !pstrhttp__conn_string(c, "Transfer-Encoding: chunked\r\n"))
         return false;
     return pstrhttp__conn_length(c) && pstrhttp__conn_append(c, "\r\n", 2);
@@ -244,7 +244,6 @@ static int http1_upgrade(pstrhttp_ctx_t *ctx) {
 /* ------------------------------------------------------------------------ */
 
 static const struct pstrhttp__wire wire = {
-    .backend = &pstrhttp__backend_http1,
     .scratchSize = sizeof(struct scratch),
     .direct = true,
     .init = h1_init,

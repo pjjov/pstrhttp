@@ -29,6 +29,7 @@
 */
 
 #include "internal.h"
+#include "syntax.h"
 
 #include <cpolyfill/fs.h>
 #include <cpolyfill/io.h>
@@ -98,21 +99,13 @@ static int open_checked(pstrhttp_ctx_t *ctx, const char *path, unsigned flags) {
 
 /* Percent-encodes a decoded path for `Location`. */
 static int encode_path(pstring_t *out, const pstring_t *path) {
-    static const char hex[] = "0123456789ABCDEF";
-    const char *s = pstrbuf(path);
-
     for (size_t i = 0; i < pstrlen(path); i++) {
-        unsigned char c = (unsigned char)s[i];
-        int rc;
+        char text[3];
+        char *end = pstrhttp__escape(
+            text, pstrbuf(path)[i], PSTRHTTP__PATH_SAFE
+        );
 
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-            || (c >= '0' && c <= '9') || strchr("-._~!$&'()*+,;=:@/", c)) {
-            rc = pstrcatb(out, (const char *)&c, 1);
-        } else {
-            char esc[3] = { '%', hex[c >> 4], hex[c & 15] };
-            rc = pstrcatb(out, esc, 3);
-        }
-        if (rc)
+        if (pstrcatb(out, text, (size_t)(end - text)))
             return ENOMEM;
     }
     return 0;
@@ -133,7 +126,7 @@ static int add_slash(pstrhttp_ctx_t *ctx) {
     /* The query as sent, if it is a valid header value. */
     if (query) {
         size_t n = pstrlen(&ctx->target) - (size_t)(query - target);
-        if (!pstrhttp__check_value(query, n) && pstrcatb(&location, query, n))
+        if (pstrhttp__is_value(query, n) && pstrcatb(&location, query, n))
             return -ENOMEM;
     }
     return pstrhttp_redirect(ctx, 301, pstrbuf(&location));

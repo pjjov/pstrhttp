@@ -10,6 +10,7 @@
     or NUL, and framing headers stay under the backend's control. */
 
 #include "internal.h"
+#include "syntax.h"
 
 #include <cpolyfill/io.h>
 #include <errno.h>
@@ -125,11 +126,6 @@ const char *pstrhttp__reason(int status) {
 
 static bool valid_status(int status) { return status >= 100 && status <= 599; }
 
-bool pstrhttp__response_has_body(const pstrhttp_ctx_t *ctx) {
-    int s = ctx->status;
-    return ctx->method != PSTRHTTP_HEAD && s >= 200 && s != 204 && s != 304;
-}
-
 PSTR_API void pstrhttp_status(pstrhttp_ctx_t *ctx, int status) {
     if (!ctx)
         return;
@@ -151,42 +147,11 @@ PSTR_API int pstrhttp_get_status(pstrhttp_ctx_t *ctx) {
 /* Headers                                                                  */
 /* ------------------------------------------------------------------------ */
 
-static bool is_tchar(char c) {
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-        || (c >= '0' && c <= '9'))
-        return true;
-    return c && strchr("!#$%&'*+-.^_`|~", c) != NULL;
-}
-
-int pstrhttp__check_name(const char *name, size_t length) {
-    if (length == 0)
-        return EINVAL;
-    for (size_t i = 0; i < length; i++) {
-        if (!is_tchar(name[i]))
-            return EINVAL;
-    }
-    return 0;
-}
-
-/* Field values: visible characters, spaces, tabs and obs-text. Other
-   control characters, CR, LF and NUL among them, are rejected. */
-int pstrhttp__check_value(const char *value, size_t length) {
-    for (size_t i = 0; i < length; i++) {
-        unsigned char c = (unsigned char)value[i];
-        if ((c < 0x20 && c != '\t') || c == 0x7F)
-            return EINVAL;
-    }
-    return 0;
-}
-
 /* Framing is the backend's job: a handler writing these could make the
    response disagree with its body. */
 static bool reserved(const char *name, size_t length) {
-    pstring_t n;
-
-    pstrwrapb(&n, (char *)name, length, length);
-    return pstrhttp__casecmp(&n, "Content-Length", 14)
-        || pstrhttp__casecmp(&n, "Transfer-Encoding", 17);
+    return pstrhttp__same(name, length, "Content-Length")
+        || pstrhttp__same(name, length, "Transfer-Encoding");
 }
 
 int pstrhttp__add_header(
@@ -222,7 +187,7 @@ static int checked(pstrhttp_ctx_t *ctx, const char *name, const char *value) {
 
     nl = strlen(name);
     vl = strlen(value);
-    if (pstrhttp__check_name(name, nl) || pstrhttp__check_value(value, vl)
+    if (!pstrhttp__is_token(name, nl) || !pstrhttp__is_value(value, vl)
         || reserved(name, nl))
         return EINVAL;
     return 0;
@@ -393,7 +358,7 @@ PSTR_API int pstrhttp_set_cookie(
     flags = cookie->flags;
     same = flags
         & (PSTRHTTP_COOKIE_LAX | PSTRHTTP_COOKIE_STRICT | PSTRHTTP_COOKIE_NONE);
-    if (pstrhttp__check_name(cookie->name, strlen(cookie->name))
+    if (!pstrhttp__is_token(cookie->name, strlen(cookie->name))
         || (cookie->value && !cookie_octets(cookie->value))
         || (cookie->path && !attribute(cookie->path))
         || (cookie->domain && !attribute(cookie->domain)) || (same & (same - 1))

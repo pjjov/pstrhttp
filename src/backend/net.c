@@ -46,14 +46,14 @@ int pstrhttp__listen(
                 opt->port,
                 pf_strerror(rc)
             );
-            return pf_error_to_errno(rc);
+            return pstrhttp__errno(rc);
         }
         *owned = true;
     }
 
     rc = pf_getsockname(*sock, &addr);
     if (rc)
-        return pf_error_to_errno(rc);
+        return pstrhttp__errno(rc);
 
     rc = pf_sockaddr_port(&addr);
     *port = rc > 0 ? rc : 0; /* A UNIX socket has none */

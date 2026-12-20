@@ -157,8 +157,6 @@ static const struct pstrhttp__wire *wire(const struct pstrhttp__conn *c) {
     return c->loop->wire;
 }
 
-static int pf_errno(int code) { return code ? pf_error_to_errno(code) : 0; }
-
 /* ------------------------------------------------------------------------ */
 /* Buffers                                                                  */
 /* ------------------------------------------------------------------------ */
@@ -376,8 +374,7 @@ bool pstrhttp__conn_length(struct pstrhttp__conn *c) {
     const pstrhttp_ctx_t *ctx = c->ctx;
     uint64_t length = ctx->resFd >= 0 ? ctx->resLength : pstrlen(&ctx->resBody);
 
-    /* HEAD responses announce the body of GET. */
-    if (ctx->streaming || ctx->status == 204 || ctx->status == 304)
+    if (ctx->streaming || !pstrhttp__status_has_body(ctx->status))
         return true;
     return pstrhttp__conn_printf(
         c, "Content-Length: %llu\r\n", (unsigned long long)length
@@ -462,18 +459,6 @@ static bool fill_end(struct pstrhttp__conn *c) {
 
 int pstrhttp__loops_send(pstrhttp_ctx_t *ctx) {
     struct pstrhttp__conn *c = ctx->conn;
-
-    /* Interim responses only exist as part of an upgrade. */
-    if (ctx->status < 200) {
-        pstrhttp_log(
-            ctx,
-            PSTRHTTP_LOG_ERROR,
-            "status %d can't be sent as a final response",
-            ctx->status
-        );
-        ctx->status = 500;
-        pstrhttp__body_reset(ctx);
-    }
 
     if (!wire(c)->response(c))
         goto fail;
@@ -1410,18 +1395,18 @@ int pstrhttp__loops_create(
         l->scratch = pstrhttp__alloc(srv, w->scratchSize);
         if (!l->scratch)
             goto fail;
-        rc = pf_errno(pf_poller_init(&l->poller, srv->allocator));
+        rc = pstrhttp__errno(pf_poller_init(&l->poller, srv->allocator));
         if (rc)
             goto fail;
         l->hasPoller = true;
     }
 
-    rc = pf_errno(pf_socket_set_nonblocking(h->listen, true));
+    rc = pstrhttp__errno(pf_socket_set_nonblocking(h->listen, true));
     if (rc)
         goto fail;
     rc = pf_poller_add_socket(&h->loops[0].poller, h->listen, PF_POLL_IN, NULL);
     if (rc < 0) {
-        rc = pf_errno(rc);
+        rc = pstrhttp__errno(rc);
         goto fail;
     }
     h->listenId = rc;

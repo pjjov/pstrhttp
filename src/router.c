@@ -287,7 +287,7 @@ static int insert(
 
     /* Static file trees capture the rest of the path as "path". */
     if (leaf->kind == PSTRHTTP__NODE_STATIC) {
-        pstrwrapb(&restName, (char *)"path", 4, 4);
+        restName = pstrhttp__slice("path", 4);
         if (vecpush(route->params, &restName, 1))
             return ENOMEM;
         isRest = true;
@@ -392,22 +392,10 @@ int pstrhttp__compile(pstrhttp_t *srv) {
 static const struct pstrhttp__rnode *find_static(
     const struct pstrhttp__rnode *n, const pstring_t *seg
 ) {
-    size_t lo = 0, hi = veclen(n->statics);
+    struct child key = { .segment = *seg }, *found;
 
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        const struct child *c = vecptr(n->statics, mid);
-        int cmp = pstrcmp(&c->segment, seg);
-
-        if (cmp == 0)
-            return c->node;
-        if (cmp < 0)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-
-    return NULL;
+    found = vecbsearch(n->statics, &key, compare_child);
+    return found ? found->node : NULL;
 }
 
 static const struct pstrhttp__route *pick(
@@ -442,7 +430,7 @@ static const struct pstrhttp__route *match(
             return route;
         }
         if ((route = pick(n->rest, method, &out->allowed))) {
-            pstrwrapb(&params[count], (char *)end, 0, 0);
+            params[count] = pstrhttp__slice(end, 0);
             out->paramCount = count + 1;
             return route;
         }
@@ -464,7 +452,7 @@ static const struct pstrhttp__route *match(
 
     if ((route = pick(n->rest, method, &out->allowed))) {
         size_t len = (size_t)(end - pstrbuf(&seg));
-        pstrwrapb(&params[count], pstrbuf(&seg), len, len);
+        params[count] = pstrhttp__slice(pstrbuf(&seg), len);
         out->paramCount = count + 1;
         return route;
     }

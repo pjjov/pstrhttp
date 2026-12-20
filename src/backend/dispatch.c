@@ -48,7 +48,7 @@ static int respond(pstrhttp_ctx_t *ctx) {
     }
 
     /* Like a real server: HEAD announces the length of the GET body. */
-    if (!rc && s >= 200 && s != 204 && s != 304)
+    if (!rc && pstrhttp__status_has_body(s))
         rc = pstrfmt(&headers, "Content-Length: %zu\r\n", length);
     if (!rc && pstrhttp__response_has_body(ctx))
         rc = pstrcatb(&body, pstrbuf(&ctx->resBody), length);
@@ -282,7 +282,7 @@ PSTR_API const char *pstrhttp_response_header(
         if (!eol || !colon)
             break;
 
-        pstrwrapb(&n, (char *)p, (size_t)(colon - p), (size_t)(colon - p));
+        n = pstrhttp__slice(p, (size_t)(colon - p));
         if (pstrhttp__casecmp(&n, name, nameLength)) {
             const char *v = colon + 1, *ve = eol;
 

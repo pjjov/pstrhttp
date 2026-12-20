@@ -22,7 +22,10 @@
 #ifndef PSTRHTTP_WSFRAME_H
 #define PSTRHTTP_WSFRAME_H
 
+#include "syntax.h"
+
 #include <pstring/core.h>
+#include <pstring/unicode.h>
 
 #include <allocator.h>
 #include <stdbool.h>
@@ -47,6 +50,7 @@ enum {
     PSTRHTTP__WS_NO_STATUS = 1005, /** Reported only: no code was sent */
     PSTRHTTP__WS_ABNORMAL = 1006,  /** Reported only: no close frame */
     PSTRHTTP__WS_INVALID_DATA = 1007,
+    PSTRHTTP__WS_POLICY = 1008, /** `open` refused the connection */
     PSTRHTTP__WS_TOO_BIG = 1009,
     PSTRHTTP__WS_INTERNAL = 1011,
 };
@@ -84,7 +88,10 @@ static inline bool pstrhttp__utf8_done(const struct pstrhttp__utf8 *u) {
 }
 
 /** Checks a whole string. */
-bool pstrhttp__utf8_valid(const char *data, size_t length);
+static inline bool pstrhttp__utf8_valid(const char *data, size_t length) {
+    pstring_t s = pstrhttp__slice(data, length);
+    return pstrisutf8(&s) == PSTRING_TRUE;
+}
 
 struct pstrhttp__wsf {
     pstrhttp__wsf_fn *fn;

@@ -8,55 +8,9 @@
 /*  HTTP/1.1 parsing, see h1.h. */
 
 #include "h1.h"
+#include "syntax.h"
 
 #include <string.h>
-
-/* ------------------------------------------------------------------------ */
-/* Characters                                                               */
-/* ------------------------------------------------------------------------ */
-
-static bool is_digit(char c) { return c >= '0' && c <= '9'; }
-
-static bool is_alnum(char c) {
-    return is_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-}
-
-/* Token characters (RFC 9110, 5.6.2). */
-static bool is_tchar(char c) {
-    return is_alnum(c) || (c && strchr("!#$%&'*+-.^_`|~", c));
-}
-
-/* What a field value may hold, whitespace and obs-text included. */
-static bool is_text(char c) {
-    unsigned char u = (unsigned char)c;
-    return (u >= 0x20 && u != 0x7F) || u == '\t';
-}
-
-static bool is_space(char c) { return c == ' ' || c == '\t'; }
-
-static int hex_value(char c) {
-    if (is_digit(c))
-        return c - '0';
-    if (c >= 'a' && c <= 'f')
-        return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F')
-        return c - 'A' + 10;
-    return -1;
-}
-
-/* Compares with a lowercase literal, ignoring ASCII case. */
-static bool same(const char *s, size_t length, const char *lower) {
-    for (size_t i = 0; i < length; i++) {
-        char c = s[i] >= 'A' && s[i] <= 'Z' ? (char)(s[i] + 32) : s[i];
-        if (!lower[i] || c != lower[i])
-            return false;
-    }
-    return !lower[length];
-}
-
-static void slice(pstring_t *out, char *s, size_t length) {
-    pstrwrapb(out, s, length, length);
-}
 
 /* ------------------------------------------------------------------------ */
 /* Finding the end of the head                                              */
@@ -95,7 +49,7 @@ int pstrhttp__h1_scan(
 
         if (c == '\r')
             s->cr = true;
-        else if (!is_text(c))
+        else if (!pstrhttp__is_text(c))
             return 400;
         s->pos++;
     }
@@ -113,14 +67,14 @@ static bool host_valid(const char *s, size_t length) {
 
     if (length && s[0] == '[') {
         for (i = 1; i < length && s[i] != ']'; i++) {
-            if (!is_alnum(s[i]) && !strchr(":.-_~%", s[i]))
+            if (!pf_isalnum(s[i]) && !strchr(":.-_~%", s[i]))
                 return false;
         }
         if (i++ == length)
             return false;
     } else {
         for (; i < length && s[i] != ':'; i++) {
-            if (!is_alnum(s[i]) && !strchr("-._~%!$&'()*+,;=", s[i]))
+            if (!pf_isalnum(s[i]) && !strchr("-._~%!$&'()*+,;=", s[i]))
                 return false;
         }
     }
@@ -130,7 +84,7 @@ static bool host_valid(const char *s, size_t length) {
     if (s[i++] != ':')
         return false;
     for (; i < length; i++) {
-        if (!is_digit(s[i]))
+        if (!pf_isdigit(s[i]))
             return false;
     }
     return true;
@@ -146,9 +100,9 @@ static int absolute_form(
     size_t scheme, host;
     char *a;
 
-    if (length >= 7 && same(s, 7, "http://"))
+    if (length >= 7 && pstrhttp__same(s, 7, "http://"))
         scheme = 7;
-    else if (length >= 8 && same(s, 8, "https://"))
+    else if (length >= 8 && pstrhttp__same(s, 8, "https://"))
         scheme = 8;
     else
         return 400;
@@ -167,8 +121,8 @@ static int absolute_form(
         a[host] = '/';
         length++;
     }
-    slice(authority, a, host);
-    slice(&req->target, a + host, length - host);
+    *authority = pstrhttp__slice(a, host);
+    req->target = pstrhttp__slice(a + host, length - host);
     return PSTRHTTP__H1_DONE;
 }
 
@@ -182,11 +136,11 @@ static int request_line(
     size_t i = 0, start;
     const char *v;
 
-    while (i < length && is_tchar(line[i]))
+    while (i < length && pstrhttp__is_tchar(line[i]))
         i++;
     if (!i || i == length || line[i] != ' ')
         return 400;
-    slice(&req->method, line, i);
+    req->method = pstrhttp__slice(line, i);
 
     start = ++i;
     while (i < length && line[i] > 0x20 && line[i] < 0x7F && line[i] != '#')
@@ -195,8 +149,8 @@ static int request_line(
         return 400;
 
     v = line + i + 1;
-    if (length - i - 1 != 8 || memcmp(v, "HTTP/", 5) != 0 || !is_digit(v[5])
-        || v[6] != '.' || !is_digit(v[7]))
+    if (length - i - 1 != 8 || memcmp(v, "HTTP/", 5) != 0 || !pf_isdigit(v[5])
+        || v[6] != '.' || !pf_isdigit(v[7]))
         return 400;
     if (v[5] != '1')
         return 505;
@@ -205,8 +159,8 @@ static int request_line(
     /* `*` (OPTIONS) and `host:port` (CONNECT) go on as they are: the
        core has no route for them. */
     if (line[start] == '/' || (i - start == 1 && line[start] == '*')
-        || same(line, start - 1, "connect")) {
-        slice(&req->target, line + start, i - start);
+        || pstrhttp__same(line, start - 1, "connect")) {
+        req->target = pstrhttp__slice(line + start, i - start);
         return PSTRHTTP__H1_DONE;
     }
     return absolute_form(req, line + start, i - start, authority);
@@ -216,44 +170,17 @@ static int request_line(
 /* Header fields                                                            */
 /* ------------------------------------------------------------------------ */
 
-/* Digits only: no sign, list or whitespace. */
-static bool parse_length(const char *s, size_t length, uint64_t *out) {
-    uint64_t n = 0;
-
-    if (!length)
-        return false;
-    for (size_t i = 0; i < length; i++) {
-        unsigned digit = (unsigned)(s[i] - '0');
-
-        if (!is_digit(s[i]) || n > (UINT64_MAX - digit) / 10)
-            return false;
-        n = n * 10 + digit;
-    }
-    *out = n;
-    return true;
-}
-
 /* Reads the `close` and `keep-alive` options of a `Connection` field. */
 static void connection_options(
     const char *s, size_t length, bool *closes, bool *keeps
 ) {
-    size_t i = 0;
+    const char *end = s + length;
+    pstring_t option;
 
-    while (i < length) {
-        size_t start, end;
-
-        while (i < length && (is_space(s[i]) || s[i] == ','))
-            i++;
-        start = i;
-        while (i < length && s[i] != ',')
-            i++;
-        end = i;
-        while (end > start && is_space(s[end - 1]))
-            end--;
-
-        if (same(s + start, end - start, "close"))
+    while (pstrhttp__next_item(&s, end, &option)) {
+        if (pstrhttp__casecmp(&option, "close", 5))
             *closes = true;
-        else if (same(s + start, end - start, "keep-alive"))
+        else if (pstrhttp__casecmp(&option, "keep-alive", 10))
             *keeps = true;
     }
 }
@@ -270,7 +197,7 @@ int pstrhttp__h1_parse(
     req->minor = 0;
     req->expect = req->chunked = req->hasLength = false;
     req->length = 0;
-    slice(&authority, head, 0);
+    authority = pstrhttp__slice(head, 0);
 
     for (;;) {
         char *cr = memchr(line, '\r', (size_t)(end - line));
@@ -301,7 +228,7 @@ int pstrhttp__h1_parse(
         /* A name right before the colon: this refuses folded lines,
            which start with whitespace, too. */
         for (nameLength = 0; nameLength < n; nameLength++) {
-            if (!is_tchar(line[nameLength]))
+            if (!pstrhttp__is_tchar(line[nameLength]))
                 break;
         }
         if (!nameLength || nameLength == n || line[nameLength] != ':')
@@ -309,50 +236,50 @@ int pstrhttp__h1_parse(
 
         start = nameLength + 1;
         stop = n;
-        while (start < stop && is_space(line[start]))
+        while (start < stop && pstrhttp__is_space(line[start]))
             start++;
-        while (stop > start && is_space(line[stop - 1]))
+        while (stop > start && pstrhttp__is_space(line[stop - 1]))
             stop--;
         for (size_t i = start; i < stop; i++) {
-            if (!is_text(line[i]))
+            if (!pstrhttp__is_text(line[i]))
                 return 400;
         }
         value = line + start;
         n = stop - start;
 
-        if (same(line, nameLength, "host")) {
+        if (pstrhttp__same(line, nameLength, "host")) {
             if (hosts++ || !host_valid(value, n))
                 return 400;
             host = req->count;
-        } else if (same(line, nameLength, "content-length")) {
+        } else if (pstrhttp__same(line, nameLength, "content-length")) {
             uint64_t v;
 
-            if (!parse_length(value, n, &v)
+            if (!pstrhttp__number(value, n, &v)
                 || (req->hasLength && v != req->length))
                 return 400;
             req->hasLength = true;
             req->length = v;
-        } else if (same(line, nameLength, "transfer-encoding")) {
+        } else if (pstrhttp__same(line, nameLength, "transfer-encoding")) {
             /* HTTP/1.0 has no codings: whoever sent this may see the
                end of the request elsewhere. */
             if (req->chunked || !req->minor)
                 return 400;
-            if (!same(value, n, "chunked"))
+            if (!pstrhttp__same(value, n, "chunked"))
                 return 501;
             req->chunked = true;
-        } else if (same(line, nameLength, "connection")) {
+        } else if (pstrhttp__same(line, nameLength, "connection")) {
             connection_options(value, n, &closes, &keeps);
-        } else if (same(line, nameLength, "expect") && req->minor) {
-            if (!same(value, n, "100-continue"))
+        } else if (pstrhttp__same(line, nameLength, "expect") && req->minor) {
+            if (!pstrhttp__same(value, n, "100-continue"))
                 return 417;
             req->expect = true;
         }
 
-        if (req->minor || !same(line, nameLength, "upgrade")) {
+        if (req->minor || !pstrhttp__same(line, nameLength, "upgrade")) {
             if (req->count == PSTRHTTP__H1_HEADERS_MAX)
                 return 431;
-            slice(&req->names[req->count], line, nameLength);
-            slice(&req->values[req->count], value, n);
+            req->names[req->count] = pstrhttp__slice(line, nameLength);
+            req->values[req->count] = pstrhttp__slice(value, n);
             req->count++;
         }
         line = cr + 2;
@@ -392,7 +319,7 @@ enum {
 static bool chunked_byte(struct pstrhttp__h1_chunked *d, char c) {
     switch (d->state) {
     case SIZE: {
-        int digit = hex_value(c);
+        int digit = pf_digit_value(c, 16);
 
         if (digit >= 0) {
             if (d->digits++ == 16)
@@ -416,7 +343,7 @@ static bool chunked_byte(struct pstrhttp__h1_chunked *d, char c) {
         }
         if (c == ';')
             d->state = EXTENSION;
-        else if (!is_space(c))
+        else if (!pstrhttp__is_space(c))
             return false;
         return ++d->extra <= PSTRHTTP__H1_EXTENSION_MAX;
 
@@ -425,7 +352,7 @@ static bool chunked_byte(struct pstrhttp__h1_chunked *d, char c) {
             d->state = SIZE_LF;
             return true;
         }
-        return is_text(c) && ++d->extra <= PSTRHTTP__H1_EXTENSION_MAX;
+        return pstrhttp__is_text(c) && ++d->extra <= PSTRHTTP__H1_EXTENSION_MAX;
 
     case SIZE_LF:
         d->state = d->left ? DATA : TRAILER;
@@ -446,12 +373,12 @@ static bool chunked_byte(struct pstrhttp__h1_chunked *d, char c) {
             return true;
         }
         d->state = TRAILER_NAME;
-        return is_tchar(c) && ++d->extra <= PSTRHTTP__H1_TRAILERS_MAX;
+        return pstrhttp__is_tchar(c) && ++d->extra <= PSTRHTTP__H1_TRAILERS_MAX;
 
     case TRAILER_NAME:
         if (c == ':')
             d->state = TRAILER_VALUE;
-        else if (!is_tchar(c))
+        else if (!pstrhttp__is_tchar(c))
             return false;
         return ++d->extra <= PSTRHTTP__H1_TRAILERS_MAX;
 
@@ -460,7 +387,7 @@ static bool chunked_byte(struct pstrhttp__h1_chunked *d, char c) {
             d->state = TRAILER_LF;
             return true;
         }
-        return is_text(c) && ++d->extra <= PSTRHTTP__H1_TRAILERS_MAX;
+        return pstrhttp__is_text(c) && ++d->extra <= PSTRHTTP__H1_TRAILERS_MAX;
 
     case TRAILER_LF:
         d->state = TRAILER;
