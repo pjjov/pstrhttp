@@ -257,14 +257,13 @@ static bool expect_frame(
     static struct sframe f;
 
     if (!read_frame(s, &f, 2000)) {
-        fprintf(stderr, "# no frame, expected opcode %d\n", opcode);
+        pf_test_log("no frame, expected opcode %d", opcode);
         return false;
     }
     if (f.opcode != opcode || f.length != length
         || memcmp(f.data, data, length) != 0) {
-        fprintf(
-            stderr,
-            "# frame %d \"%.*s\", expected %d \"%.*s\"\n",
+        pf_test_log(
+            "frame %d \"%.*s\", expected %d \"%.*s\"",
             f.opcode,
             (int)f.length,
             f.data,
@@ -406,9 +405,7 @@ static bool wait_closes(int count) {
     ok = app.closes == count;
     pf_mtx_unlock(&app.lock);
     if (!ok)
-        fprintf(
-            stderr, "# %d close callbacks, expected %d\n", app.closes, count
-        );
+        pf_test_log("%d close callbacks, expected %d", app.closes, count);
     return ok;
 }
 
@@ -418,9 +415,8 @@ static bool closed_with(int code, const char *reason) {
     pf_mtx_lock(&app.lock);
     ok = app.closeCode == code && strcmp(app.closeReason, reason) == 0;
     if (!ok)
-        fprintf(
-            stderr,
-            "# closed with %d \"%s\", expected %d \"%s\"\n",
+        pf_test_log(
+            "closed with %d \"%s\", expected %d \"%s\"",
             app.closeCode,
             app.closeReason,
             code,
@@ -436,7 +432,7 @@ static bool log_is(const char *want) {
     pf_mtx_lock(&app.lock);
     ok = strcmp(app.log, want) == 0;
     if (!ok)
-        fprintf(stderr, "# log \"%s\", expected \"%s\"\n", app.log, want);
+        pf_test_log("log \"%s\", expected \"%s\"", app.log, want);
     pf_mtx_unlock(&app.lock);
     return ok;
 }

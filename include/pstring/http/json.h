@@ -24,9 +24,7 @@
         if (rc != PSTRHTTP_NEXT)
             return rc; // 400 or 415, already described
         ...
-        rc = pstrhttp_json_send(ctx, 201, user_fields, &u);
-        pserde_release(user_fields, &u, pstrhttp_arena(ctx));
-        return rc;
+        return pstrhttp_json_send(ctx, 201, user_fields, &u);
     }
     ```
 */
@@ -41,11 +39,11 @@
 extern "C" {
 #endif
 
-/** Loads `value` from the buffered request body. Arrays and new strings
-    are allocated from the exchange arena, but a string that is already
-    owned, such as a zero-initialized `pstring_t`, keeps its allocator:
-    after success, release `value` with `pserde_release(fn, value,
-    pstrhttp_arena(ctx))`. On failure it is released already.
+/** Loads `value` from the buffered request body. Everything loaded is
+    allocated from the exchange arena, so it lives until the end of the
+    exchange and needs no `pserde_release`. Owned strings in `value` are
+    freed when they are replaced; fields missing from the body are left as
+    they were. On failure `value` is released.
     Returns `PSTRHTTP_NEXT`, or `PSTRHTTP_ERROR` after failing the exchange
     with 415 (not `application/json`) or 400 (with the message of the first
     error and its JSON Pointer, such as `/age: expected an integer`), or a

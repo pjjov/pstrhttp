@@ -83,11 +83,15 @@ meson setup build                     # once
 meson compile -C build
 meson test -C build --print-errorlogs
 meson setup build-asan -Db_sanitize=address,undefined   # memory checks
-meson setup build-tsan -Db_sanitize=thread               # threading checks
+meson setup build-tsan -Db_sanitize=thread --wrap-mode=forcefallback \
+    -Dmicrohttpd=disabled                               # threading checks
 CC=clang meson setup build-fuzz -Dfuzz=true -Dtests=false \
     -Ddefault_library=static -Db_lundef=false -Db_sanitize=address,undefined
 ./build-fuzz/fuzz/fuzz-multipart -max_total_time=120 fuzz/corpus/multipart
 ```
+
+TSan only understands libraries built with it: with installed
+dependencies it reports races that don't exist, hence the wraps.
 
 Fuzz targets compile the parser they test directly (coverage only where
 it matters) and check a property besides not crashing: the multipart one
@@ -133,10 +137,13 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
   until the end of the exchange; anything kept longer is copied.
 - Containers are libiter (`vec`, `dict`, `btree`, `list`, `channel`, `mpsc`,
   `spsc`). No libiter type may appear in a public header.
-- Per-exchange memory comes from the context arena (`allocator_arena.h`,
-  behind `allocator_aligned.h` because pstring asks for 32-byte alignment):
-  use `pstrhttp__ctx_arena(ctx)`, never `&ctx->arena.alloc`. The server
-  allocator is only for objects that outlive an exchange.
+- Per-exchange memory comes from the context arena (`allocator_arena.h`):
+  use `pstrhttp__ctx_arena(ctx)`. Freeing or resizing the newest allocation
+  reuses its room, so sizes passed to `deallocate` must be exact. The
+  server allocator is only for objects that outlive an exchange.
+- Containers keyed by what clients send hash with `iter_siphash` and a
+  random key, never `iter_hash_bytes` or `iter_hash_str`.
+- Tests print diagnostics with `pf_test_log`, not to `stderr`.
 - Allocations go through allocator_t (`zallocate`, `deallocate` with the
   size). A NULL `allocator_t *` is not usable: default to
   `standard_allocator` from `<allocator_std.h>`.

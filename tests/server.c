@@ -945,7 +945,7 @@ static int test_stream_big(int seed, int i) {
     if (PF_ATOMIC_LOAD(&big_full))
         PF_ASSERT_ALWAYS(PF_ATOMIC_LOAD(&st.notified) > 0);
     else
-        fprintf(stderr, "# stream_big: the queue never ran full\n");
+        pf_test_log("stream_big: the queue never ran full");
     PF_ASSERT_ALWAYS_EQ(PF_ATOMIC_LOAD(&st.aborted), 0);
 
     client_close(&c);

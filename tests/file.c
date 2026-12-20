@@ -177,9 +177,8 @@ static bool reply_is(
     bool ok = res->status == status && (!body || test_body_is(res, body));
 
     if (!ok)
-        fprintf(
-            stderr,
-            "# got %d \"%.*s\"\n",
+        pf_test_log(
+            "got %d \"%.*s\"",
             res->status,
             (int)pstrlen(&res->body),
             pstrbuf(&res->body)
@@ -316,13 +315,7 @@ static int test_ranges(int seed, int i) {
         if (res.status != cases[k].status || !test_body_is(&res, cases[k].body)
             || (cases[k].contentRange ? !cr || strcmp(cr, cases[k].contentRange)
                                       : cr != NULL)) {
-            fprintf(
-                stderr,
-                "# %s: %d %s\n",
-                cases[k].range,
-                res.status,
-                cr ? cr : "-"
-            );
+            pf_test_log("%s: %d %s", cases[k].range, res.status, cr ? cr : "-");
             PF_ASSERT_ALWAYS(false);
         }
         pstrhttp_response_free(&res);

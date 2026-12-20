@@ -17,7 +17,6 @@
 #include <pstring/http.h>
 
 #include <allocator.h>
-#include <allocator_aligned.h>
 #include <allocator_arena.h>
 #include <cpolyfill/atomic.h>
 #include <cpolyfill/threads.h>
@@ -246,11 +245,8 @@ struct pstrhttp_ctx_t {
     void *conn;                              /** Backend connection */
     const struct pstrhttp__route *route; /** Matched, or `&srv->unmatched` */
 
-    /** Cleared after each exchange; its first blocks are kept. Used
-        through `aligned`, since pstring asks for 32-byte alignment and
-        the arena only guarantees `max_align_t`. */
+    /** Cleared after each exchange; its first blocks are kept. */
     arena_allocator_t arena;
-    align_allocator_t aligned;
     pstrhttp_ctx_t *nextFree; /** Pool link */
 
     /* Request. Strings are copies in the arena. */
@@ -475,7 +471,7 @@ void pstrhttp__orphans_wait(pstrhttp_t *srv);
 
 /** Returns the arena of a context. */
 static inline allocator_t *pstrhttp__ctx_arena(pstrhttp_ctx_t *ctx) {
-    return &ctx->aligned.alloc;
+    return &ctx->arena.alloc;
 }
 
 /** Copies `length` bytes into the context arena, NUL-terminated.
@@ -500,12 +496,6 @@ void pstrhttp__cors_find(pstrhttp_ctx_t *ctx);
 /** Answers the preflight found by `pstrhttp__cors_find` (HANDLER stage
     of unmatched requests). Returns `PSTRHTTP_END` or a negative errno. */
 int pstrhttp__cors_preflight(pstrhttp_ctx_t *ctx);
-
-/** SipHash-1-3 of `length` bytes, a multiple of 8 below 256, for dicts
-    keyed by what clients send. */
-uint64_t pstrhttp__siphash(
-    const uint64_t key[2], const void *data, size_t length
-);
 
 /** Addresses tracked by the rate limits of `node`, for tests. */
 size_t pstrhttp__rate_limit_count(const pstrhttp_node_t *node);

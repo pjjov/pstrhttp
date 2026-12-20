@@ -138,7 +138,8 @@ struct pstrhttp__loop {
     bool hasThread;
 
     mpsc_t mail;
-    /** Threads inside `post`: the loop can't be freed before they leave. */
+    /** Threads inside `post`: they wake the poller after the send, so the
+        loop can't be freed before they leave. */
     PF_ATOMIC(int) senders;
 
     list_t conns;

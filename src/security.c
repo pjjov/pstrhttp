@@ -17,6 +17,7 @@
 #include <cpolyfill/random.h>
 #include <cpolyfill/time.h>
 #include <errno.h>
+#include <iter/hash.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -394,62 +395,8 @@ struct rate_limit {
     rl_shard shard[RL_SHARDS];
 };
 
-#define ROTL(x, b) (uint64_t)(((x) << (b)) | ((x) >> (64 - (b))))
-
-static void sipround(uint64_t v[4]) {
-    v[0] += v[1];
-    v[1] = ROTL(v[1], 13) ^ v[0];
-    v[0] = ROTL(v[0], 32);
-    v[2] += v[3];
-    v[3] = ROTL(v[3], 16) ^ v[2];
-    v[0] += v[3];
-    v[3] = ROTL(v[3], 21) ^ v[0];
-    v[2] += v[1];
-    v[1] = ROTL(v[1], 17) ^ v[2];
-    v[2] = ROTL(v[2], 32);
-}
-
-static uint64_t load64(const unsigned char *p) {
-    uint64_t x = 0;
-
-    for (int i = 7; i >= 0; i--)
-        x = (x << 8) | p[i];
-    return x;
-}
-
-uint64_t pstrhttp__siphash(
-    const uint64_t key[2], const void *data, size_t length
-) {
-    const unsigned char *in = data;
-    uint64_t v[4] = {
-        key[0] ^ 0x736f6d6570736575ull,
-        key[1] ^ 0x646f72616e646f6dull,
-        key[0] ^ 0x6c7967656e657261ull,
-        key[1] ^ 0x7465646279746573ull,
-    };
-    uint64_t m;
-
-    /* A multiple of 8, so the last block only holds the length. */
-    for (size_t i = 0; i + 8 <= length; i += 8) {
-        m = load64(in + i);
-        v[3] ^= m;
-        sipround(v);
-        v[0] ^= m;
-    }
-    m = (uint64_t)length << 56;
-    v[3] ^= m;
-    sipround(v);
-    v[0] ^= m;
-
-    v[2] ^= 0xff;
-    sipround(v);
-    sipround(v);
-    sipround(v);
-    return v[0] ^ v[1] ^ v[2] ^ v[3];
-}
-
 static uint64_t rl_siphash(const struct rate_limit *rl, const rl_addr *a) {
-    return pstrhttp__siphash(rl->key, a, sizeof(*a));
+    return iter_siphash(rl->key, a, sizeof(*a));
 }
 
 static iter_hash_t rl_hash(const void *key, void *user) {

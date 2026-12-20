@@ -11,6 +11,7 @@
 
 #include <cpolyfill/io.h>
 #include <errno.h>
+#include <pstring/encoding.h>
 #include <pstring/http/json.h>
 #include <pstring/unicode.h>
 #include <string.h>
@@ -36,39 +37,6 @@ static bool is_json(const pstring_t *type) {
     pstrwrapb(&suffix, (char *)buf + end - 5, 5, 5);
     return pstrhttp__casecmp(&prefix, "application/", 12)
         && pstrhttp__casecmp(&suffix, "+json", 5);
-}
-
-/* Appends `text` as the inside of a JSON string: quotes, backslashes and
-   control characters escaped, the rest as is. Returns 0, or an error
-   with `out` unchanged (ENOMEM, or EILSEQ if `text` isn't UTF-8). */
-static int escape(pstring_t *out, const pstring_t *text) {
-    static const char hex[] = "0123456789abcdef";
-    const char *buf = pstrbuf(text);
-    size_t length = pstrlen(out);
-    int rc = 0;
-
-    if (pstrisutf8(text) != PSTRING_TRUE)
-        return EILSEQ;
-
-    for (size_t i = 0; i < pstrlen(text) && !rc; i++) {
-        unsigned char c = (unsigned char)buf[i];
-
-        if (c == '"' || c == '\\') {
-            char pair[2] = { '\\', (char)c };
-            rc = pstrcatb(out, pair, 2);
-        } else if (c < 0x20) {
-            char u[6] = { '\\', 'u', '0', '0', hex[c >> 4], hex[c & 15] };
-            rc = pstrcatb(out, u, 6);
-        } else {
-            rc = pstrcatc(out, (char)c);
-        }
-    }
-
-    if (rc) {
-        pstrcut(out, 0, length);
-        return ENOMEM;
-    }
-    return 0;
 }
 
 PSTR_API int pstrhttp_json_body(
@@ -162,8 +130,10 @@ PSTR_API int pstrhttp_json_errors(pstrhttp_ctx_t *ctx) {
     body = pstrhttp_res_body(ctx);
     pstrcut(body, 0, 0);
     rc = pstrfmt(body, "{\"status\":%d,\"message\":\"", status);
-    if (!rc && escape(body, &text))
-        rc = pstrcats(body, reason, 0); /* Not UTF-8: the reason instead */
+    if (!rc && pstrisutf8(&text) != PSTRING_TRUE)
+        pstrwrap(&text, (char *)reason, 0, 0);
+    if (!rc)
+        rc = pstrenc_json(body, &text);
     if (!rc)
         rc = pstrcats(body, "\"}", 2);
     if (!rc)

@@ -14,7 +14,6 @@
 
 #include <errno.h>
 #include <stdarg.h>
-#include <stdio.h>
 #include <string.h>
 
 static int out(pstrhttp_ctx_t *ctx, const char *fmt, ...) {
@@ -159,9 +158,8 @@ static int expect(
     PF_ASSERT_ALWAYS_EQ(pstrhttp_dispatch(srv, &req, &res), 0);
     ok = res.status == 200 && test_body_is(&res, body);
     if (!ok)
-        fprintf(
-            stderr,
-            "# %s %s: %d \"%.*s\", expected \"%s\"\n",
+        pf_test_log(
+            "%s %s: %d \"%.*s\", expected \"%s\"",
             method,
             url,
             res.status,

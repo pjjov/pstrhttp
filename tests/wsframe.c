@@ -32,9 +32,7 @@ static bool sha1_is(const char *input, size_t length, const char *hex) {
     for (int i = 0; i < 20; i++)
         snprintf(got + 2 * i, 3, "%02x", digest[i]);
     if (strcmp(got, hex) != 0) {
-        fprintf(
-            stderr, "# sha1 %zu bytes: %s, expected %s\n", length, got, hex
-        );
+        pf_test_log("sha1 %zu bytes: %s, expected %s", length, got, hex);
         return false;
     }
     return true;
@@ -130,7 +128,7 @@ static int test_utf8(int seed, int i) {
         PF_ASSERT_ALWAYS(pstrhttp__utf8_valid(good[k], strlen(good[k])));
     for (size_t k = 0; k < sizeof(bad) / sizeof(*bad); k++) {
         if (pstrhttp__utf8_valid(bad[k], strlen(bad[k]))) {
-            fprintf(stderr, "# accepted invalid UTF-8 #%zu\n", k);
+            pf_test_log("accepted invalid UTF-8 #%zu", k);
             return PF_TEST_FAIL;
         }
     }
@@ -239,9 +237,8 @@ static bool parses(
         ok = rc == error && strcmp(pstrbuf(&e.log), log) == 0
             && (!error || p.closeCode == code);
         if (!ok)
-            fprintf(
-                stderr,
-                "# %s: rc %d code %d log \"%s\", expected %d %d \"%s\"\n",
+            pf_test_log(
+                "%s: rc %d code %d log \"%s\", expected %d %d \"%s\"",
                 mode ? "bytes" : "whole",
                 rc,
                 p.closeCode,

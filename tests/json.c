@@ -34,9 +34,8 @@ static int create_user(pstrhttp_ctx_t *ctx) {
         return rc;
 
     u.age++;
-    rc = pstrhttp_json_send(ctx, 201, user_fields, &u);
-    pserde_release(user_fields, &u, pstrhttp_arena(ctx));
-    return rc;
+    /* Nothing to release: the leak checker would tell. */
+    return pstrhttp_json_send(ctx, 201, user_fields, &u);
 }
 
 static int fail(pstrhttp_ctx_t *ctx) {
@@ -173,7 +172,7 @@ static int test_errors_hook(int seed, int i) {
     PF_ASSERT_ALWAYS_EQ(test_request(srv, "GET", "/fail", NULL, &res), 0);
     PF_ASSERT_ALWAYS_EQ(res.status, 404);
     PF_ASSERT_ALWAYS(test_body_is(
-        &res, "{\"status\":404,\"message\":\"No \\\"user\\\"\\u000a\"}"
+        &res, "{\"status\":404,\"message\":\"No \\\"user\\\"\\n\"}"
     ));
     pstrhttp_response_free(&res);
 

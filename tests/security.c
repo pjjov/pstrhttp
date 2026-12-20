@@ -57,9 +57,8 @@ static bool header_is(
 
     if (!got || !value) {
         if (got != value)
-            fprintf(
-                stderr,
-                "# %s: \"%s\", expected \"%s\"\n",
+            pf_test_log(
+                "%s: \"%s\", expected \"%s\"",
                 name,
                 got ? got : "(none)",
                 value ? value : "(none)"
@@ -67,7 +66,7 @@ static bool header_is(
         return got == value;
     }
     if (strcmp(got, value) != 0) {
-        fprintf(stderr, "# %s: \"%s\", expected \"%s\"\n", name, got, value);
+        pf_test_log("%s: \"%s\", expected \"%s\"", name, got, value);
         return false;
     }
     return true;
@@ -132,9 +131,8 @@ static bool bearer_is(pstrhttp_t *srv, const char *value, const char *want) {
     send(srv, "GET", "/", &h, value ? 1 : 0, &res);
     ok = res.status == 200 && test_body_is(&res, want);
     if (!ok)
-        fprintf(
-            stderr,
-            "# Authorization \"%s\": %d \"%.*s\", expected \"%s\"\n",
+        pf_test_log(
+            "Authorization \"%s\": %d \"%.*s\", expected \"%s\"",
             value ? value : "(none)",
             res.status,
             (int)pstrlen(&res.body),
@@ -297,9 +295,8 @@ static bool client_is(
     send(srv, "GET", "/", h, n2 ? 2 : n1 ? 1 : 0, &res);
     ok = res.status == 200 && test_body_is(&res, want);
     if (!ok)
-        fprintf(
-            stderr,
-            "# %s: %s / %s: %s -> %d \"%.*s\", expected \"%s\"\n",
+        pf_test_log(
+            "%s: %s / %s: %s -> %d \"%.*s\", expected \"%s\"",
             n1 ? n1 : "-",
             v1 ? v1 : "-",
             n2 ? n2 : "-",

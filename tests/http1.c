@@ -175,13 +175,11 @@ static bool expect(struct client *c, int status, const char *body) {
     struct reply r;
 
     if (client_read(c, &r, false)) {
-        fprintf(stderr, "# no response, expected %d\n", status);
+        pf_test_log("no response, expected %d", status);
         return false;
     }
     if (r.status != status || strcmp(r.body, body) != 0) {
-        fprintf(
-            stderr, "# %d %s, expected %d %s\n", r.status, r.body, status, body
-        );
+        pf_test_log("%d %s, expected %d %s", r.status, r.body, status, body);
         return false;
     }
     return true;
@@ -324,7 +322,7 @@ static int test_refused(int seed, int i) {
         PF_ASSERT_ALWAYS_EQ(client_send(&c, GET("/hello")), 0);
         PF_ASSERT_ALWAYS_EQ(client_read(&c, &r, false), 0);
         if (r.status != cases[k].status)
-            fprintf(stderr, "# case %zu: %d\n", k, r.status);
+            pf_test_log("case %zu: %d", k, r.status);
         PF_ASSERT_ALWAYS_EQ(r.status, cases[k].status);
         PF_ASSERT_ALWAYS_STR_EQ(reply_header(&r, "Connection"), "close");
         PF_ASSERT_ALWAYS(closed(&c));
@@ -576,7 +574,7 @@ static bool receive_pattern(struct client *c, size_t length, bool slowly) {
         if (client_fill(c) <= 0)
             return false;
     }
-    if (strncmp(c->buf, "HTTP/1.1 200 ", 13) != 0)
+    if (strncmp(c->buf, "HTTP/1.1 20", 11) != 0 /* 200 or 206 */)
         return false;
     consume(c, (size_t)(end - c->buf) + 4);
 
@@ -645,6 +643,15 @@ static int test_big(int seed, int i) {
     PF_ASSERT_ALWAYS_EQ(client_send(&c, GET("/file")), 0);
     PF_ASSERT_ALWAYS(receive_pattern(&c, BIG, true));
 
+    /* A part larger than a buffer, not ending with the file. */
+    PF_ASSERT_ALWAYS_EQ(
+        client_send(
+            &c, "GET /file HTTP/1.1\r\nHost: x\r\nRange: bytes=0-99999\r\n\r\n"
+        ),
+        0
+    );
+    PF_ASSERT_ALWAYS(receive_pattern(&c, 100000, true));
+
     snprintf(
         head,
         sizeof(head),
@@ -664,6 +671,50 @@ static int test_big(int seed, int i) {
     PF_ASSERT_ALWAYS_EQ(client_fill(&c), 1);
     client_close(&c);
 
+    pstrhttp_close(srv);
+    pf_unlink(file_path);
+    pf_rmdir(dir);
+    return PF_TEST_PASS;
+}
+
+/* A file that got shorter since its headers were made: the connection
+   closes early, which tells the client. */
+static int test_file_shrinks(int seed, int i) {
+    struct pstrhttp_opt opt = options();
+    struct client c;
+    pstrhttp_t *srv;
+    pstring_t text = { 0 };
+    char dir[512];
+    size_t total = 0;
+    int port, rc;
+    (void)seed, (void)i;
+
+    PF_ASSERT_ALWAYS_EQ(test_tempdir(dir, sizeof(dir)), 0);
+    snprintf(file_path, sizeof(file_path), "%s/shrinks", dir);
+    PF_ASSERT_ALWAYS_EQ(pstralloc(&text, BIG * 4, NULL), 0);
+    for (size_t k = 0; k < BIG * 4; k += 16)
+        PF_ASSERT_ALWAYS_EQ(pstrcatb(&text, "0123456789abcdef", 16), 0);
+    PF_ASSERT_ALWAYS_EQ(
+        pf_write_file(file_path, pstrbuf(&text), BIG * 4, 0), 0
+    );
+    pstrfree(&text);
+
+    srv = start(&opt, &port);
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+    PF_ASSERT_ALWAYS_EQ(client_open(&c, port), 0);
+    PF_ASSERT_ALWAYS_EQ(client_send(&c, GET("/file")), 0);
+    PF_ASSERT_ALWAYS_EQ(client_fill(&c), 1);
+
+    /* The socket buffers hold less than the file, so it is being sent. */
+    PF_ASSERT_ALWAYS_EQ(pf_truncate(file_path, 10), 0);
+    do {
+        total += c.len;
+        c.len = 0;
+    } while ((rc = client_fill(&c)) == 1);
+    PF_ASSERT_ALWAYS_EQ(rc, 0);
+    PF_ASSERT_ALWAYS(total < BIG * 4);
+
+    client_close(&c);
     pstrhttp_close(srv);
     pf_unlink(file_path);
     pf_rmdir(dir);
@@ -873,7 +924,7 @@ static int load_client(void *arg) {
             if (client_read(&c, &r, false))
                 goto done;
             if (r.status != 200 || strcmp(r.body, id) != 0) {
-                fprintf(stderr, "# %d %s, expected %s\n", r.status, r.body, id);
+                pf_test_log("%d %s, expected %s", r.status, r.body, id);
                 client_close(&c);
                 return -1;
             }
@@ -949,11 +1000,19 @@ static int test_load_stop(int seed, int i) {
 }
 
 const pf_test_t http1_only_tests[] = {
-    { test_pipelining, "pipelining" },   { test_split, "split" },
-    { test_refused, "refused" },         { test_semantics, "semantics" },
-    { test_stream_old, "stream_old" },   { test_continue, "continue" },
-    { test_unread_body, "unread_body" }, { test_big, "big" },
-    { test_timeouts, "timeouts" },       { test_limits, "limits" },
-    { test_disconnect, "disconnect" },   { test_load, "load" },
-    { test_load_stop, "load_stop" },     { 0 },
+    { test_pipelining, "pipelining" },
+    { test_split, "split" },
+    { test_refused, "refused" },
+    { test_semantics, "semantics" },
+    { test_stream_old, "stream_old" },
+    { test_continue, "continue" },
+    { test_unread_body, "unread_body" },
+    { test_big, "big" },
+    { test_file_shrinks, "file_shrinks" },
+    { test_timeouts, "timeouts" },
+    { test_limits, "limits" },
+    { test_disconnect, "disconnect" },
+    { test_load, "load" },
+    { test_load_stop, "load_stop" },
+    { 0 },
 };

@@ -12,6 +12,7 @@
 #include "backend.h"
 
 #include <errno.h>
+#include <iter/mpsc.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -22,12 +23,16 @@ struct conn {
     int error;
     pstrhttp_stream_t *stream; /** A streamed response to collect */
 
-    /* `unpark` and `kick` may come from any thread. */
-    pf_mtx_t lock;
-    pf_cnd_t cond;
-    bool unparked;
-    bool kicked;
+    /* `unpark` and `kick` may come from any thread: they post the
+       connection to its own mailbox. Each comes exactly once per wait, so
+       it is never posted twice. */
+    mpsc_t mail;
+    mpsc_node_t link;
 };
+
+typedef mpsc(struct conn, link) mailbox;
+
+static mailbox mail(struct conn *c) { return (mailbox)&c->mail; }
 
 /* Copies the response, with `resBody` as the body, and ends the
    exchange. */
@@ -75,22 +80,17 @@ static int dispatch_send(pstrhttp_ctx_t *ctx) {
     return respond(ctx);
 }
 
-/* Waits for `flag`, set by another thread, and clears it. */
-static void wait_for(struct conn *c, bool *flag) {
-    pf_mtx_lock(&c->lock);
-    while (!*flag)
-        pf_cnd_wait(&c->cond, &c->lock);
-    *flag = false;
-    pf_mtx_unlock(&c->lock);
+/* Waits for `dispatch_wake`. */
+static void wait_wake(struct conn *c) {
+    /* NULL only if the system can't sleep. */
+    while (!mpscrecv(mail(c)))
+        pf_thrd_yield();
 }
 
-/* Sets `flag` for `wait_for`. Signalled under the lock, so `c` lives
-   until this returns. */
-static void wake(struct conn *c, bool *flag) {
-    pf_mtx_lock(&c->lock);
-    *flag = true;
-    pf_cnd_signal(&c->cond);
-    pf_mtx_unlock(&c->lock);
+/* `unpark` and `kick`. The connection may be gone before this returns. */
+static void dispatch_wake(pstrhttp_ctx_t *ctx) {
+    struct conn *c = ctx->conn;
+    mpscsend(mail(c), c);
 }
 
 /* Reads the whole stream into `resBody`, then responds. */
@@ -110,7 +110,7 @@ static void collect(pstrhttp_ctx_t *ctx, struct conn *c) {
         } else if (rc == PSTRHTTP__PULL_WAIT) {
             /* Nothing to park: sleeping is waiting for the kick. */
             if (pstrhttp__stream_sleep(s))
-                wait_for(c, &c->kicked);
+                wait_wake(c);
         } else {
             break;
         }
@@ -130,16 +130,6 @@ static int dispatch_park(pstrhttp_ctx_t *ctx) {
     return 0;
 }
 
-static void dispatch_unpark(pstrhttp_ctx_t *ctx) {
-    struct conn *c = ctx->conn;
-    wake(c, &c->unparked);
-}
-
-static void dispatch_kick(pstrhttp_ctx_t *ctx) {
-    struct conn *c = ctx->conn;
-    wake(c, &c->kicked);
-}
-
 /* Never the backend of a server, so it has no lifecycle, and nothing
    upgrades without CAP_WS. */
 const struct pstrhttp__backend pstrhttp__backend_dispatch = {
@@ -148,8 +138,8 @@ const struct pstrhttp__backend pstrhttp__backend_dispatch = {
     .caps = PSTRHTTP__CAP_SUSPEND | PSTRHTTP__CAP_STREAM,
     .send = dispatch_send,
     .park = dispatch_park,
-    .unpark = dispatch_unpark,
-    .kick = dispatch_kick,
+    .unpark = dispatch_wake,
+    .kick = dispatch_wake,
 };
 
 /* ------------------------------------------------------------------------ */
@@ -244,18 +234,11 @@ PSTR_API int pstrhttp_dispatch(
         return EINVAL;
 
     c.out = out;
-    if (pf_mtx_init(&c.lock, pf_mtx_plain) != pf_thrd_success)
-        return ENOMEM;
-    if (pf_cnd_init(&c.cond) != pf_thrd_success) {
-        pf_mtx_destroy(&c.lock);
-        return ENOMEM;
-    }
+    mpscinit(struct conn, link, &c.mail);
 
     ctx = begin(srv, &c, req);
-    if (!ctx) {
-        c.error = errno;
-        goto done;
-    }
+    if (!ctx)
+        return errno;
 
     while (!c.sent) {
         if (pstrhttp__exchange_run(ctx) == PSTRHTTP__RUN_BODY) {
@@ -272,12 +255,9 @@ PSTR_API int pstrhttp_dispatch(
         }
 
         /* Parked: wait for `pstrhttp_resume`, from any thread. */
-        wait_for(&c, &c.unparked);
+        wait_wake(&c);
     }
 
-done:
-    pf_cnd_destroy(&c.cond);
-    pf_mtx_destroy(&c.lock);
     return c.error;
 }
 

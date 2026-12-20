@@ -137,9 +137,7 @@ static int test_malformed(int seed, int i) {
         int rc = parse(cases[k].text);
 
         if (rc != cases[k].status) {
-            fprintf(
-                stderr, "# case %zu: %d, expected %d\n", k, rc, cases[k].status
-            );
+            pf_test_log("case %zu: %d, expected %d", k, rc, cases[k].status);
             PF_ASSERT_ALWAYS(!"wrong status");
         }
     }
@@ -351,7 +349,7 @@ static int test_chunked(int seed, int i) {
             int rc = decode(bad[k], strlen(bad[k]), step, out, &used);
 
             if (rc != 400) {
-                fprintf(stderr, "# case %zu: %d\n", k, rc);
+                pf_test_log("case %zu: %d", k, rc);
                 PF_ASSERT_ALWAYS(!"accepted");
             }
         }

@@ -290,7 +290,7 @@ static int test_malformed(int seed, int i) {
     for (size_t k = 0; k < sizeof(bodies) / sizeof(*bodies); k++) {
         for (size_t chunk = 0; chunk < 4; chunk++) {
             if (parse_str(bodies[k], chunk, &l) != EBADMSG) {
-                fprintf(stderr, "# body %zu, chunk %zu\n", k, chunk);
+                pf_test_log("body %zu, chunk %zu", k, chunk);
                 PF_ASSERT_ALWAYS(false);
             }
         }

@@ -20,17 +20,17 @@ cc = meson.get_compiler('c')
 inc = include_directories('include')
 
 # Core dependencies, minimum versions follow subprojects/*.wrap
-allocator_dep = dependency('allocator_t', version: '>= 1.2.2')
-cpolyfill_dep = dependency('cpolyfill', version: '>= 2.1.0')
-libiter_dep = dependency('libiter', version: '>= 3.0.0')
-pstring_dep = dependency('pstring', version: '>= 2.0.0')
+allocator_dep = dependency('allocator_t', version: '>= 1.3.0')
+cpolyfill_dep = dependency('cpolyfill', version: '>= 2.2.0')
+libiter_dep = dependency('libiter', version: '>= 3.1.0')
+pstring_dep = dependency('pstring', version: '>= 2.0.1')
 
 core_deps = [allocator_dep, cpolyfill_dep, libiter_dep, pstring_dep]
 
 # Optional JSON helpers
 serde_dep = dependency(
     'pstring-serde',
-    version: '>= 2.0.0',
+    version: '>= 2.0.1',
     required: get_option('json'),
 )
 

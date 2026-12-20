@@ -145,9 +145,8 @@ static bool expect(
     ok = res.status == status && (!body || test_body_is(&res, body))
         && (location ? loc && strcmp(loc, location) == 0 : true);
     if (!ok)
-        fprintf(
-            stderr,
-            "# %s: %d \"%.*s\" %s\n",
+        pf_test_log(
+            "%s: %d \"%.*s\" %s",
             url,
             res.status,
             (int)pstrlen(&res.body),
@@ -245,7 +244,7 @@ static int test_hostile(int seed, int i) {
 
         PF_ASSERT_ALWAYS_EQ(fetch(srv, "GET", urls[k], &res), 0);
         if (res.status != 404 && res.status != 400) {
-            fprintf(stderr, "# %s: %d\n", urls[k], res.status);
+            pf_test_log("%s: %d", urls[k], res.status);
             PF_ASSERT_ALWAYS(false);
         }
         pstrhttp_response_free(&res);

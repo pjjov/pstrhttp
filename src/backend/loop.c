@@ -66,6 +66,7 @@
 #include <cpolyfill/socket.h>
 #include <cpolyfill/time.h>
 #include <errno.h>
+#include <iter/hash.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -270,7 +271,7 @@ static void timer_restart(struct pstrhttp__conn *c, enum pstrhttp__timer t) {
 /* ------------------------------------------------------------------------ */
 
 static iter_hash_t address_hash(const void *key, void *user) {
-    return (iter_hash_t)pstrhttp__siphash(user, key, sizeof(struct address));
+    return (iter_hash_t)iter_siphash(user, key, sizeof(struct address));
 }
 
 static int address_eq(const void *a, const void *b, void *user) {
@@ -444,7 +445,7 @@ static bool fill_data(struct pstrhttp__conn *c) {
     return piece_end(c, n);
 }
 
-/* Queues the next piece of the file. */
+/* Queues the next piece of the file, for `frame` or behind the head. */
 static bool fill_file(struct pstrhttp__conn *c) {
     size_t n = c->fdLeft < OUT_CHUNK ? (size_t)c->fdLeft : OUT_CHUNK;
     char *out = piece_begin(c, n);
@@ -495,7 +496,8 @@ int pstrhttp__loops_send(pstrhttp_ctx_t *ctx) {
         c->fd = ctx->resFd;
         c->fdOffset = ctx->resOffset;
         c->fdLeft = ctx->resLength;
-        if (c->fdLeft && !fill_file(c))
+        /* Like bodies in memory below. */
+        if (c->fdLeft && (c->framed || c->fdLeft <= OUT_CHUNK) && !fill_file(c))
             goto fail;
     } else {
         c->data = pstrbuf(&ctx->resBody);
@@ -601,13 +603,9 @@ static bool step_body(struct pstrhttp__conn *c) {
     return pstrhttp__conn_run(c);
 }
 
-/* Sends `*length` bytes of `data` at most and sets how many went out.
+/* Accounts for the result `n` of a send and sets how many bytes went out.
    Returns 1, 0 if the socket is full, or -1 if the client is gone. */
-static int transmit(
-    struct pstrhttp__conn *c, const char *data, size_t *length
-) {
-    pf_ssize_t n = pf_send(c->sock, data, *length, 0);
-
+static int transmitted(struct pstrhttp__conn *c, pf_ssize_t n, size_t *length) {
     *length = 0;
     if (n == PF_EAGAIN)
         return 0;
@@ -617,6 +615,28 @@ static int transmit(
     c->progress = true;
     c->budget = c->budget > *length ? c->budget - *length : 0;
     return 1;
+}
+
+/* Sends `*length` bytes of `data` at most; results of `transmitted`. */
+static int transmit(
+    struct pstrhttp__conn *c, const char *data, size_t *length
+) {
+    return transmitted(c, pf_send(c->sock, data, *length, 0), length);
+}
+
+/* Sends a part of the file, without going through `c->out`. Returns like
+   `transmit`, also -1 if the file can't be read or got shorter. */
+static int transmit_file(struct pstrhttp__conn *c) {
+    size_t n = c->fdLeft < WRITE_BUDGET ? (size_t)c->fdLeft : WRITE_BUDGET;
+    pf_ssize_t sent = pf_sendfile(c->sock, c->fd, (pf_off_t)c->fdOffset, n);
+    int rc;
+
+    if (!sent)
+        return -1;
+    rc = transmitted(c, sent, &n);
+    c->fdOffset += n;
+    c->fdLeft -= n;
+    return rc;
 }
 
 /* Writes `c->out`. Returns like `transmit`, 1 once it is empty. */
@@ -715,6 +735,8 @@ static bool step_write(struct pstrhttp__conn *c) {
             rc = transmit(c, c->data, &n);
             c->data += n;
             c->dataLeft -= n;
+        } else if (rc > 0 && c->fdLeft && !c->framed) {
+            rc = transmit_file(c);
         }
         if (rc < 0) {
             pstrhttp__conn_close(c);
@@ -734,7 +756,7 @@ static bool step_write(struct pstrhttp__conn *c) {
             return false;
 
         if ((c->dataLeft && c->framed && !fill_data(c))
-            || (c->fdLeft && !fill_file(c))) {
+            || (c->fdLeft && c->framed && !fill_file(c))) {
             pstrhttp__conn_close(c);
             return false;
         }
