@@ -18,8 +18,6 @@
 #define PSTRHTTP_LOOP_H
 
 #include "ctx.h"
-#include "fcgi.h"
-#include "h1.h"
 #include "server.h"
 
 #include <cpolyfill/poller.h>
@@ -103,25 +101,11 @@ struct pstrhttp__conn {
     bool framed; /** The body goes through `wire->frame` and `finish` */
     size_t budget;
 
-    /* State of the wire. `extra` is freed with the connection, and while
-       it is idle. */
+    /* State of the wire: `extra` is freed with the connection, and while
+       it is idle; `proto` has `wire->stateSize` bytes behind this struct,
+       zeroed for a new connection. */
     struct pstrhttp__buffer extra;
-    union {
-        struct {
-            struct pstrhttp__h1_scan scan;
-            struct pstrhttp__h1_chunked decoder;
-            int minor;
-        } h1;
-        struct {
-            struct pstrhttp__fcgi_reader reader;
-            unsigned id;
-            bool open; /** From BEGIN_REQUEST to the END_REQUEST sent */
-            bool keep; /** FCGI_KEEP_CONN */
-            bool hasLength;
-            uint64_t length; /** CONTENT_LENGTH, if `hasLength` */
-            uint64_t received;
-        } fcgi;
-    } u;
+    void *proto;
 };
 
 struct pstrhttp__loop {
@@ -158,6 +142,7 @@ enum {
     memory unless stated otherwise; the connection is then closed. */
 struct pstrhttp__wire {
     size_t scratchSize;
+    size_t stateSize; /** Of `c->proto`; aligned like a pointer or uint64_t */
 
     /** Connections come from the clients, so `maxPerAddress` counts. */
     bool direct;
@@ -165,7 +150,7 @@ struct pstrhttp__wire {
     /** Whether to keep a connection from `peer`; NULL: all. Loop 0. */
     bool (*admit)(pstrhttp_t *srv, const pf_sockaddr_t *peer);
 
-    /** Sets up `c->u` (zeroed) for a new connection. */
+    /** Sets up `c->proto` for a new connection; NULL: zeroed is enough. */
     void (*init)(struct pstrhttp__conn *c);
 
     /** Looks for a request in `c->in`, which isn't empty, and starts it:

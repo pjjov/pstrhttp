@@ -17,6 +17,7 @@
 #include "backend.h"
 #include "ctx.h"
 #include "file.h"
+#include "h1.h"
 #include "loop.h"
 #include "net.h"
 #include "response.h"
@@ -44,8 +45,19 @@ static const char *http_date(struct pstrhttp__conn *c) {
     return s->date;
 }
 
+/** `conn.proto`. */
+struct h1_state {
+    struct pstrhttp__h1_scan scan;
+    struct pstrhttp__h1_chunked decoder;
+    int minor;
+};
+
+static struct h1_state *state(const struct pstrhttp__conn *c) {
+    return c->proto;
+}
+
 static void h1_init(struct pstrhttp__conn *c) {
-    pstrhttp__h1_scan_init(&c->u.h1.scan, c->loop->maxHeaders);
+    pstrhttp__h1_scan_init(&state(c)->scan, c->loop->maxHeaders);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -72,7 +84,7 @@ static pstrhttp_ctx_t *begin(
 static bool h1_head(struct pstrhttp__conn *c) {
     struct scratch *scratch = c->loop->scratch;
     struct pstrhttp__h1_request *req = &scratch->request;
-    struct pstrhttp__h1_scan *scan = &c->u.h1.scan;
+    struct pstrhttp__h1_scan *scan = &state(c)->scan;
     char *head = c->in.data + c->in.pos;
     int rc = pstrhttp__h1_scan(scan, head, pstrhttp__left(&c->in));
 
@@ -89,13 +101,13 @@ static bool h1_head(struct pstrhttp__conn *c) {
         return true;
     }
 
-    c->u.h1.minor = req->minor;
+    state(c)->minor = req->minor;
     c->keepAlive = req->keepAlive;
     c->expect = req->expect;
     c->unsized = req->chunked;
     c->bodyLeft = req->hasLength ? req->length : 0;
     c->bodyDone = !c->unsized && !c->bodyLeft;
-    memset(&c->u.h1.decoder, 0, sizeof(c->u.h1.decoder));
+    memset(&state(c)->decoder, 0, sizeof(state(c)->decoder));
     if (c->bodyDone)
         c->expect = false;
 
@@ -119,7 +131,7 @@ static int h1_body(
 
     if (c->unsized) {
         rc = pstrhttp__h1_chunked_next(
-            &c->u.h1.decoder, in, n, &used, data, length
+            &state(c)->decoder, in, n, &used, data, length
         );
         c->in.pos += used;
         c->bodyDone = rc == PSTRHTTP__H1_DONE;
@@ -168,7 +180,7 @@ static bool has_close(const pstring_t *value) {
 
 static bool h1_response(struct pstrhttp__conn *c) {
     pstrhttp_ctx_t *ctx = c->ctx;
-    int status = ctx->status, minor = c->u.h1.minor;
+    int status = ctx->status, minor = state(c)->minor;
     bool body = pstrhttp__response_has_body(ctx);
     bool date = false, closes = false;
 
@@ -265,6 +277,7 @@ static int http1_upgrade(pstrhttp_ctx_t *ctx) {
 static const struct pstrhttp__wire wire = {
     .scratchSize = sizeof(struct scratch),
     .direct = true,
+    .stateSize = sizeof(struct h1_state),
     .init = h1_init,
     .head = h1_head,
     .body = h1_body,

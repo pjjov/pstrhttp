@@ -85,6 +85,11 @@ static inline const struct pstrhttp__wire *wire(
     return c->loop->wire;
 }
 
+/** Size of a connection and the state of its wire behind it. */
+static inline size_t conn_size(const struct pstrhttp__wire *w) {
+    return sizeof(struct pstrhttp__conn) + w->stateSize;
+}
+
 /* Connections (backend/conn.c), on the loop thread unless noted. */
 
 /** Hands `c` to its loop, from any thread. */

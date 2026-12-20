@@ -197,7 +197,7 @@ static void loop_serve(struct pstrhttp__loop *l) {
 
         /* Freed only now: events of this batch can't see them. */
         while ((c = listshift(graveyard(l))))
-            pstrhttp__free(h->srv, c, sizeof(*c));
+            pstrhttp__free(h->srv, c, conn_size(h->wire));
 
         if (last && listisempty(conns(l)))
             return;

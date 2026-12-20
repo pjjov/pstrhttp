@@ -54,6 +54,21 @@ struct state {
     char *peers; /** `FCGI_WEB_SERVER_ADDRS`, or NULL */
 };
 
+/** `conn.proto`. */
+struct fcgi_state {
+    struct pstrhttp__fcgi_reader reader;
+    unsigned id;
+    bool open; /** From BEGIN_REQUEST to the END_REQUEST sent */
+    bool keep; /** FCGI_KEEP_CONN */
+    bool hasLength;
+    uint64_t length; /** CONTENT_LENGTH, if `hasLength` */
+    uint64_t received;
+};
+
+static struct fcgi_state *conn_state(const struct pstrhttp__conn *c) {
+    return c->proto;
+}
+
 /** Variables of an exchange, in its arena. */
 struct params {
     const char *data;
@@ -118,7 +133,7 @@ static bool get_values(
 static int side_record(
     struct pstrhttp__conn *c, bool busy, const char *data, size_t length
 ) {
-    const struct pstrhttp__fcgi_reader *r = &c->u.fcgi.reader;
+    const struct pstrhttp__fcgi_reader *r = &conn_state(c)->reader;
     bool ok = true;
 
     if (r->id == 0) {
@@ -130,7 +145,7 @@ static int side_record(
             ok = put_record(
                 c, PSTRHTTP__FCGI_UNKNOWN_TYPE, 0, body, sizeof(body)
             );
-    } else if (busy && r->id != c->u.fcgi.id) {
+    } else if (busy && r->id != conn_state(c)->id) {
         if (r->type == PSTRHTTP__FCGI_BEGIN_REQUEST)
             ok = end_request(c, r->id, PSTRHTTP__FCGI_CANT_MPX);
     } else {
@@ -142,8 +157,6 @@ static int side_record(
 /* ------------------------------------------------------------------------ */
 /* Requests                                                                 */
 /* ------------------------------------------------------------------------ */
-
-static void fcgi_init(struct pstrhttp__conn *c) { (void)c; }
 
 /* An address, or nothing: servers send words for UNIX sockets. */
 static void remote_addr(pstring_t *out, const pstring_t *addr) {
@@ -204,15 +217,15 @@ static pstrhttp_ctx_t *begin(
 /* Takes the end of an empty body if it is here already, as it mostly is:
    then nothing is unread after the response. */
 static void skip_empty_body(struct pstrhttp__conn *c) {
-    struct pstrhttp__fcgi_reader r = c->u.fcgi.reader;
+    struct pstrhttp__fcgi_reader r = conn_state(c)->reader;
     const char *data;
     size_t used, n;
 
     if (pstrhttp__fcgi_next(
             &r, c->in.data + c->in.pos, pstrhttp__left(&c->in), &used, &data, &n
         ) == PSTRHTTP__FCGI_RECORD
-        && r.type == PSTRHTTP__FCGI_STDIN && r.id == c->u.fcgi.id && !n) {
-        c->u.fcgi.reader = r;
+        && r.type == PSTRHTTP__FCGI_STDIN && r.id == conn_state(c)->id && !n) {
+        conn_state(c)->reader = r;
         c->in.pos += used;
         c->bodyDone = true;
     }
@@ -242,13 +255,13 @@ static bool request(struct pstrhttp__conn *c) {
         return true;
     }
 
-    c->keepAlive = c->u.fcgi.keep;
+    c->keepAlive = conn_state(c)->keep;
     c->expect = false;
     c->unsized = true; /* Until the empty record */
     c->bodyDone = false;
-    c->u.fcgi.hasLength = req->hasLength;
-    c->u.fcgi.length = req->length;
-    c->u.fcgi.received = 0;
+    conn_state(c)->hasLength = req->hasLength;
+    conn_state(c)->length = req->length;
+    conn_state(c)->received = 0;
     if (pstrhttp__left(&c->in))
         skip_empty_body(c);
 
@@ -263,8 +276,8 @@ static bool request(struct pstrhttp__conn *c) {
 /* Ends a request that never became one. The connection goes on if the web
    server wants to keep it. */
 static bool turn_down(struct pstrhttp__conn *c, int status, bool keep) {
-    c->partial = c->u.fcgi.open = false;
-    if (!end_request(c, c->u.fcgi.id, status)) {
+    c->partial = conn_state(c)->open = false;
+    if (!end_request(c, conn_state(c)->id, status)) {
         pstrhttp__conn_close(c);
         return false;
     }
@@ -278,7 +291,7 @@ static bool turn_down(struct pstrhttp__conn *c, int status, bool keep) {
 }
 
 static bool fcgi_head(struct pstrhttp__conn *c) {
-    struct pstrhttp__fcgi_reader *r = &c->u.fcgi.reader;
+    struct pstrhttp__fcgi_reader *r = &conn_state(c)->reader;
     const size_t max = c->loop->maxHeaders + VARIABLES_EXTRA;
 
     while (c->state == PSTRHTTP__CONN_HEAD) {
@@ -294,27 +307,29 @@ static bool fcgi_head(struct pstrhttp__conn *c) {
         if (rc)
             goto broken;
 
-        rc = side_record(c, c->u.fcgi.open, data, n);
+        rc = side_record(c, conn_state(c)->open, data, n);
         if (rc < 0)
             goto broken;
         if (rc)
             continue;
 
-        if (!c->u.fcgi.open) {
+        if (!conn_state(c)->open) {
             /* Anything else is left over from an earlier request. */
             if (r->type != PSTRHTTP__FCGI_BEGIN_REQUEST)
                 continue;
             if (n < 8)
                 goto broken;
             c->fresh = false;
-            c->u.fcgi.id = r->id;
-            c->u.fcgi.keep = data[2] & PSTRHTTP__FCGI_KEEP_CONN;
+            conn_state(c)->id = r->id;
+            conn_state(c)->keep = data[2] & PSTRHTTP__FCGI_KEEP_CONN;
             if (data[0] || data[1] != PSTRHTTP__FCGI_RESPONDER) {
-                if (!turn_down(c, PSTRHTTP__FCGI_UNKNOWN_ROLE, c->u.fcgi.keep))
+                if (!turn_down(
+                        c, PSTRHTTP__FCGI_UNKNOWN_ROLE, conn_state(c)->keep
+                    ))
                     return false;
                 continue;
             }
-            c->u.fcgi.open = c->partial = true;
+            conn_state(c)->open = c->partial = true;
             c->extra.pos = c->extra.length = 0;
             continue;
         }
@@ -335,7 +350,7 @@ static bool fcgi_head(struct pstrhttp__conn *c) {
             c->extra.length += n;
             break;
         case PSTRHTTP__FCGI_ABORT_REQUEST:
-            if (!turn_down(c, PSTRHTTP__FCGI_COMPLETE, c->u.fcgi.keep))
+            if (!turn_down(c, PSTRHTTP__FCGI_COMPLETE, conn_state(c)->keep))
                 return false;
             break;
         default:
@@ -355,8 +370,8 @@ static int fcgi_body(
     bool draining = c->state == PSTRHTTP__CONN_DRAIN;
 
     while (pstrhttp__left(&c->in)) {
-        struct pstrhttp__fcgi_reader before = c->u.fcgi.reader;
-        struct pstrhttp__fcgi_reader *r = &c->u.fcgi.reader;
+        struct pstrhttp__fcgi_reader before = conn_state(c)->reader;
+        struct pstrhttp__fcgi_reader *r = &conn_state(c)->reader;
         size_t used;
         int rc = pstrhttp__fcgi_next(
             r,
@@ -391,12 +406,13 @@ static int fcgi_body(
 
         switch (r->type) {
         case PSTRHTTP__FCGI_STDIN:
-            c->u.fcgi.received += *length;
+            conn_state(c)->received += *length;
             c->bodyDone = !*length;
             /* Cut short, if not aborted properly, or not what it says. */
-            if (c->u.fcgi.hasLength && !draining
-                && (c->bodyDone ? c->u.fcgi.received != c->u.fcgi.length
-                                : c->u.fcgi.received > c->u.fcgi.length))
+            if (conn_state(c)->hasLength && !draining
+                && (c->bodyDone
+                        ? conn_state(c)->received != conn_state(c)->length
+                        : conn_state(c)->received > conn_state(c)->length))
                 return 400;
             return 0;
         case PSTRHTTP__FCGI_ABORT_REQUEST:
@@ -414,7 +430,7 @@ static int fcgi_body(
 
 /* Looks for ABORT_REQUEST behind a body that nobody reads yet. */
 static bool fcgi_aborted(struct pstrhttp__conn *c) {
-    struct pstrhttp__fcgi_reader r = c->u.fcgi.reader;
+    struct pstrhttp__fcgi_reader r = conn_state(c)->reader;
     const char *in = c->in.data + c->in.pos, *data;
     size_t left = pstrhttp__left(&c->in), used, n;
 
@@ -425,7 +441,7 @@ static bool fcgi_aborted(struct pstrhttp__conn *c) {
             return false;
         if (rc)
             return true;
-        if (r.type == PSTRHTTP__FCGI_ABORT_REQUEST && r.id == c->u.fcgi.id)
+        if (r.type == PSTRHTTP__FCGI_ABORT_REQUEST && r.id == conn_state(c)->id)
             return true;
         in += used;
         left -= used;
@@ -443,16 +459,16 @@ static bool fcgi_frame(struct pstrhttp__conn *c, size_t n) {
     pstrhttp__fcgi_header(
         c->out.data + c->out.length - n - PSTRHTTP__FCGI_HEADER,
         PSTRHTTP__FCGI_STDOUT,
-        c->u.fcgi.id,
+        conn_state(c)->id,
         n
     );
     return true;
 }
 
 static bool fcgi_finish(struct pstrhttp__conn *c) {
-    c->u.fcgi.open = false;
-    return put_record(c, PSTRHTTP__FCGI_STDOUT, c->u.fcgi.id, NULL, 0)
-        && end_request(c, c->u.fcgi.id, PSTRHTTP__FCGI_COMPLETE);
+    conn_state(c)->open = false;
+    return put_record(c, PSTRHTTP__FCGI_STDOUT, conn_state(c)->id, NULL, 0)
+        && end_request(c, conn_state(c)->id, PSTRHTTP__FCGI_COMPLETE);
 }
 
 /* Starts a piece of STDOUT, for `frame`. `*start` is relative, as the
@@ -501,7 +517,8 @@ static bool fcgi_refusal(struct pstrhttp__conn *c, int status) {
     const char *reason = pstrhttp__reason(status);
     size_t start;
 
-    return c->u.fcgi.open && open_frame(c, &start) && status_line(c, status)
+    return conn_state(c)->open && open_frame(c, &start)
+        && status_line(c, status)
         && pstrhttp__conn_string(
                c, "Content-Type: text/plain; charset=utf-8\r\n"
         )
@@ -616,7 +633,7 @@ static void free_state(pstrhttp_t *srv, struct state *st) {
 static const struct pstrhttp__wire wire = {
     .scratchSize = sizeof(struct pstrhttp__fcgi_request),
     .admit = fcgi_admit,
-    .init = fcgi_init,
+    .stateSize = sizeof(struct fcgi_state),
     .head = fcgi_head,
     .body = fcgi_body,
     .aborted = fcgi_aborted,

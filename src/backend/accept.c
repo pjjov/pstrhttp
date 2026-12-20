@@ -116,7 +116,7 @@ static void new_conn(
     struct pstrhttp__conn *c = NULL;
 
     if (!h->wire->admit || h->wire->admit(h->srv, peer))
-        c = pstrhttp__alloc(h->srv, sizeof(*c)); /* Zeroed */
+        c = pstrhttp__alloc(h->srv, conn_size(h->wire)); /* Zeroed */
     if (!c) {
         pf_socket_close(sock);
         return;
@@ -125,7 +125,7 @@ static void new_conn(
         pstrhttp__address_text(&peer->u.sa, c->address, sizeof(c->address));
     if (!address_enter(h, c->address)) {
         pf_socket_close(sock);
-        pstrhttp__free(h->srv, c, sizeof(*c));
+        pstrhttp__free(h->srv, c, conn_size(h->wire));
         return;
     }
     PF_ATOMIC_FETCH_ADD(&h->count, 1);
@@ -138,7 +138,9 @@ static void new_conn(
     c->fresh = true;
     c->timer = PSTRHTTP__T_NONE;
     c->loop = &h->loops[h->next];
-    h->wire->init(c);
+    c->proto = c + 1;
+    if (h->wire->init)
+        h->wire->init(c);
     h->next = (h->next + 1) % h->loopCount;
     c->state = PSTRHTTP__CONN_NEW;
     if (c->loop == &h->loops[0])
