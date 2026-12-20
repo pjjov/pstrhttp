@@ -9,7 +9,7 @@
     can't see through the gateway. */
 
 #include "client.h"
-#include "fcgi.h"
+#include "proto/fcgi.h"
 #include "tests.h"
 
 #include <cpolyfill/atomic.h>

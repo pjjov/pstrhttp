@@ -61,11 +61,11 @@
     in, and this one runs the loops and their threads.
 */
 
-#include "loop.h"
-#include "backend.h"
-#include "loop_private.h"
-#include "server.h"
-#include "ws.h"
+#include "backend/loop.h"
+#include "backend/backend.h"
+#include "backend/loop_private.h"
+#include "core/server.h"
+#include "ws/ws.h"
 
 #include <cpolyfill/errno.h>
 #include <cpolyfill/socket.h>

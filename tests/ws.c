@@ -11,13 +11,13 @@
 
 #include "tests.h"
 
-#include "backend.h"
-#include "ctx.h"
-#include "server.h"
-#include "tree.h"
-#include "ws.h"
+#include "backend/backend.h"
+#include "core/ctx.h"
+#include "core/server.h"
+#include "core/tree.h"
+#include "ws/ws.h"
 
-#include "wsframe.h"
+#include "proto/wsframe.h"
 
 #include <cpolyfill/errno.h>
 #include <cpolyfill/socket.h>

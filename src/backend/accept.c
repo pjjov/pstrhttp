@@ -8,11 +8,11 @@
 /*  Accepting connections, on loop 0, within the connection limits.
 */
 
-#include "backend.h"
-#include "loop.h"
-#include "loop_private.h"
-#include "net.h"
-#include "server.h"
+#include "backend/backend.h"
+#include "backend/loop.h"
+#include "backend/loop_private.h"
+#include "backend/net.h"
+#include "core/server.h"
 
 #include <cpolyfill/errno.h>
 #include <cpolyfill/random.h>

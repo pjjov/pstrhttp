@@ -10,7 +10,7 @@
 
 #include "tests.h"
 
-#include "h1.h"
+#include "proto/h1.h"
 
 #include <stdio.h>
 #include <string.h>

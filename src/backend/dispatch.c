@@ -9,12 +9,12 @@
     `pstrhttp_open`: contexts carry their own backend, so any open server,
     whatever its backend, can also dispatch requests in process. */
 
-#include "backend.h"
-#include "ctx.h"
-#include "response.h"
-#include "server.h"
-#include "stream.h"
-#include "syntax.h"
+#include "backend/backend.h"
+#include "core/ctx.h"
+#include "core/server.h"
+#include "http/response.h"
+#include "http/stream.h"
+#include "proto/syntax.h"
 
 #include <errno.h>
 #include <iter/mpsc.h>

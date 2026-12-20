@@ -12,7 +12,7 @@
     whole and in chunks, with the same outcome. An accepted head must be
     free of everything that makes requests ambiguous. */
 
-#include "h1.h"
+#include "proto/h1.h"
 
 #include <stdint.h>
 #include <stdlib.h>

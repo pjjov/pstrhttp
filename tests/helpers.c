@@ -7,7 +7,7 @@
 
 #include "tests.h"
 
-#include "server.h"
+#include "core/server.h"
 
 #include <stdio.h>
 #include <string.h>

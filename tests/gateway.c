@@ -11,8 +11,8 @@
 
 #include "gateway.h"
 
-#include "fcgi.h"
-#include "h1.h"
+#include "proto/fcgi.h"
+#include "proto/h1.h"
 
 #include <cpolyfill/atomic.h>
 #include <cpolyfill/socket.h>

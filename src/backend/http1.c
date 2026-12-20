@@ -14,15 +14,15 @@
     before them is written.
 */
 
-#include "backend.h"
-#include "ctx.h"
-#include "file.h"
-#include "h1.h"
-#include "loop.h"
-#include "net.h"
-#include "response.h"
-#include "server.h"
-#include "syntax.h"
+#include "backend/backend.h"
+#include "backend/loop.h"
+#include "backend/net.h"
+#include "core/ctx.h"
+#include "core/server.h"
+#include "http/file.h"
+#include "http/response.h"
+#include "proto/h1.h"
+#include "proto/syntax.h"
 
 #include <errno.h>
 #include <stdio.h>

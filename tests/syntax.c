@@ -9,7 +9,7 @@
 
 #include "tests.h"
 
-#include "syntax.h"
+#include "proto/syntax.h"
 
 #include <string.h>
 

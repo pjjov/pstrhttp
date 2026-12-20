@@ -8,13 +8,13 @@
 /*  Connections of the event loop: a state machine, described in loop.c.
 */
 
-#include "backend.h"
-#include "ctx.h"
-#include "loop.h"
-#include "loop_private.h"
-#include "response.h"
-#include "server.h"
-#include "stream.h"
+#include "backend/backend.h"
+#include "backend/loop.h"
+#include "backend/loop_private.h"
+#include "core/ctx.h"
+#include "core/server.h"
+#include "http/response.h"
+#include "http/stream.h"
 
 #include <cpolyfill/errno.h>
 #include <cpolyfill/io.h>

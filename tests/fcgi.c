@@ -7,7 +7,7 @@
 
 /*  Unit tests of the FastCGI parser. */
 
-#include "fcgi.h"
+#include "proto/fcgi.h"
 #include "tests.h"
 
 #include <pstring/transform.h>

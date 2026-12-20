@@ -16,7 +16,7 @@ fuzz_args = ['-fsanitize=fuzzer']
 executable(
     'fuzz-multipart',
     'multipart.c',
-    '../src/multipart.c',
+    '../src/proto/multipart.c',
     c_args: fuzz_args,
     link_args: fuzz_args,
     include_directories: [inc, include_directories('../src')],
@@ -26,7 +26,7 @@ executable(
 executable(
     'fuzz-wsframe',
     'wsframe.c',
-    '../src/wsframe.c',
+    '../src/proto/wsframe.c',
     c_args: fuzz_args,
     link_args: fuzz_args,
     include_directories: [inc, include_directories('../src')],
@@ -36,7 +36,7 @@ executable(
 executable(
     'fuzz-h1',
     'h1.c',
-    '../src/h1.c',
+    '../src/proto/h1.c',
     c_args: fuzz_args,
     link_args: fuzz_args,
     include_directories: [inc, include_directories('../src')],
@@ -46,7 +46,7 @@ executable(
 executable(
     'fuzz-fcgi',
     'fcgi.c',
-    '../src/fcgi.c',
+    '../src/proto/fcgi.c',
     c_args: fuzz_args,
     link_args: fuzz_args,
     include_directories: [inc, include_directories('../src')],

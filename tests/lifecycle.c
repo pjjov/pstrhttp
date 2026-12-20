@@ -9,9 +9,9 @@
 
 #include "tests.h"
 
-#include "backend.h"
-#include "server.h"
-#include "tree.h"
+#include "backend/backend.h"
+#include "core/server.h"
+#include "core/tree.h"
 
 #include <errno.h>
 #include <pstring/http.h>

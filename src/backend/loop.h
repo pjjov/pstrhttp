@@ -17,8 +17,8 @@
 #ifndef PSTRHTTP_LOOP_H
 #define PSTRHTTP_LOOP_H
 
-#include "ctx.h"
-#include "server.h"
+#include "core/ctx.h"
+#include "core/server.h"
 
 #include <cpolyfill/poller.h>
 #include <iter/list.h>

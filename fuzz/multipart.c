@@ -11,7 +11,7 @@
     newline, then the body. The body is parsed whole and in chunks, and
     both runs must report the same events and the same result. */
 
-#include "multipart.h"
+#include "proto/multipart.h"
 
 #include <allocator_arena.h>
 #include <allocator_std.h>

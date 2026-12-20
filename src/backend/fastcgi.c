@@ -20,14 +20,14 @@
     as most do), the connection is closed, as if an HTTP client had left.
 */
 
-#include "backend.h"
-#include "ctx.h"
-#include "fcgi.h"
-#include "loop.h"
-#include "net.h"
-#include "response.h"
-#include "server.h"
-#include "syntax.h"
+#include "backend/backend.h"
+#include "backend/loop.h"
+#include "backend/net.h"
+#include "core/ctx.h"
+#include "core/server.h"
+#include "http/response.h"
+#include "proto/fcgi.h"
+#include "proto/syntax.h"
 
 #include <cpolyfill/errno.h>
 #include <cpolyfill/fs.h>

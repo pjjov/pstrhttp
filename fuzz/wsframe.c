@@ -13,7 +13,7 @@
     close reason reported must be valid UTF-8, and no message may exceed
     the limit. */
 
-#include "wsframe.h"
+#include "proto/wsframe.h"
 
 #include <allocator_std.h>
 #include <stdint.h>

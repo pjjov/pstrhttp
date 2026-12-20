@@ -12,7 +12,7 @@
     variables of a request. What an accepted one holds must be free of
     anything that could end a header line. */
 
-#include "fcgi.h"
+#include "proto/fcgi.h"
 
 #include <stdlib.h>
 #include <string.h>

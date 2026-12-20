@@ -63,14 +63,14 @@
     ones, and the readers end them with an error.
 */
 
-#include "backend.h"
-#include "ctx.h"
-#include "net.h"
-#include "response.h"
-#include "server.h"
-#include "stream.h"
-#include "syntax.h"
-#include "ws.h"
+#include "backend/backend.h"
+#include "backend/net.h"
+#include "core/ctx.h"
+#include "core/server.h"
+#include "http/response.h"
+#include "http/stream.h"
+#include "proto/syntax.h"
+#include "ws/ws.h"
 
 #include <pstring/http/microhttpd.h>
 

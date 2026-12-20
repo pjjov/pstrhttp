@@ -23,56 +23,56 @@ include/pstring/http.h          public API (backend-agnostic)
 include/pstring/http/<name>.h   backend options and native handles
                                 (microhttpd, fastcgi)
 include/pstring/http/json.h     JSON helpers over pstring-serde (optional)
-src/server.h, ctx.h             the server object and the context, the two types
-                                most files work on
-src/tree.h, router.h, path.h    nodes and hooks, compiled routes, path patterns
-src/{pipeline,worker,request,response,file,stream,ws,middleware}.h
-                                what those parts offer to the rest of the core
-src/syntax.h                    slices, ASCII case, tokens, lists, numbers and
-                                escapes, inline (the parsers share them)
-src/backend.h                   private backend vtable and backend -> core calls
-src/pstrhttp.c                  lifecycle, backend selection, log, sticky errors
-src/tree.c                      builders, keyed values, destructors
-src/path.c                      pattern checks, request path normalization
-src/router.c                    route compilation and matching
-src/pool.c                      pool of contexts and their arenas
-src/exchange.c                  exchange begin/body/done, held contexts
-src/ctx.c                       context accessors, values, request IDs, log
-src/request.c                   request accessors, query and cookie parsers
-src/response.c                  status, headers, body, redirects, cookies
-src/pipeline.c                  resumable pipeline, errors, suspend/resume,
+src/core/                       the tree, routing and the life of an exchange
+  server.{c,h}                  lifecycle, backend selection, log, sticky errors
+  tree.{c,h}                    builders, hooks, keyed values, destructors
+  path.{c,h}                    pattern checks, request path normalization
+  router.{c,h}                  route compilation and matching
+  ctx.{c,h}                     the context: accessors, values, request IDs, log
+  pool.c                        pool of contexts and their arenas
+  exchange.c                    exchange begin/body/done, held contexts
+  pipeline.{c,h}                resumable pipeline, errors, suspend/resume,
                                 worker offload, cancellation
-src/worker.c                    worker pool (`opt.workers` threads, `channel`)
-src/multipart.{c,h}             streaming multipart/form-data parser
-src/file.c                      send_fd/send_file: validators, conditionals,
+  worker.{c,h}                  worker pool (`opt.workers` threads, `channel`)
+src/http/                       what handlers use
+  request.{c,h}                 request accessors, query and cookie parsers
+  response.{c,h}                status, headers, body, redirects, cookies
+  file.{c,h}                    send_fd/send_file: validators, conditionals,
                                 ranges
-src/mime.c, date.c              content types by extension, HTTP dates
-src/static.c                    static file trees (dotfiles, symlinks, index)
-src/stream.c                    streamed responses: queue, back-pressure,
+  mime.c, date.c                content types by extension, HTTP dates
+  static.c                      static file trees (dotfiles, symlinks, index)
+  stream.{c,h}                  streamed responses: queue, back-pressure,
                                 SSE, sleep/kick handshake with the backend
-src/headers.c                   security headers, `secure_equal`
-src/proxy.c                     client address and scheme from trusted proxies
-src/ratelimit.c, cors.c         rate limits, CORS
-src/wsframe.{c,h}               RFC 6455 frame parser, UTF-8 validator, SHA-1
-                                and handshake accept key
-src/ws.c                        WebSocket send queue and public API
-src/ws_handshake.c              handshake checks, hand-over of the socket
-src/ws_loop.c                   the per-server WebSocket thread (poller, ping,
+  json.c                        built only with the `json` option
+src/middleware/                 built-in hooks; what the core calls itself is in
+                                middleware.h
+  headers.c                     security headers, `secure_equal`
+  proxy.c                       client address and scheme from trusted proxies
+  ratelimit.c, cors.c           rate limits, CORS
+src/ws/                         WebSockets
+  ws.{c,h}                      send queue and public API
+  handshake.c                   handshake checks, hand-over of the socket
+  loop.c                        the per-server WebSocket thread (poller, ping,
                                 close handshake, shutdown)
-src/backend/<name>.c            one file per backend (dispatch = in-process tests,
-                                microhttpd = libmicrohttpd >= 1.0,
-                                http1 = built-in HTTP/1.1 server on loop.c,
-                                fastcgi = FastCGI responder on loop.c)
-src/backend/loop.{c,h}          event loop shared by the backends that speak a
+src/proto/                      parsers without I/O, each one fuzzed
+  syntax.h                      slices, ASCII case, tokens, lists, numbers and
+                                escapes, inline (the parsers share them)
+  h1.{c,h}                      strict HTTP/1.1 request head and chunked bodies
+  fcgi.{c,h}                    FastCGI records, CGI variables -> request
+  multipart.{c,h}               streaming multipart/form-data parser
+  wsframe.{c,h}                 RFC 6455 frame parser, incremental UTF-8
+                                validator, SHA-1 and handshake accept key
+src/backend/
+  backend.h                     private backend vtable and backend -> core calls
+  dispatch.c                    in-process tests
+  microhttpd.c                  libmicrohttpd >= 1.0
+  http1.c                       built-in HTTP/1.1 server on loop.c
+  fastcgi.c                     FastCGI responder on loop.c
+  loop.{c,h}                    event loop shared by the backends that speak a
                                 protocol themselves: threads, limits, shutdown;
                                 a `pstrhttp__wire` adds the protocol
-src/backend/conn.c, accept.c    its connections (a state machine) and accepting
-src/backend/net.c               listening socket and address helpers
-src/h1.{c,h}                    strict HTTP/1.1 request head and chunked body
-                                parser, no I/O (used by backend/http1.c)
-src/fcgi.{c,h}                  FastCGI record reader and CGI variables ->
-                                request, no I/O (used by backend/fastcgi.c)
-src/json.c                      built only with the `json` option
+  conn.c, accept.c              its connections (a state machine) and accepting
+  net.{c,h}                     listening socket and address helpers
 tests/main.c, tests/tests.h     test runner; one `<file>_tests[]` per suite
 tests/server.c                  backend tests, run against every network backend
 tests/http1.c                   what only the built-in server does
@@ -181,7 +181,7 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
 - A context is used by one thread at a time. Ownership moves between
   threads only through `channel`/`mpsc` handoff, never by sharing.
 - The backend <-> core exchange contract (begin, run, body, done) is
-  described at the end of `src/backend.h`; `ctx->backend` is the backend
+  described at the end of `src/backend/backend.h`; `ctx->backend` is the backend
   that owns the connection, which may differ from `srv->backend`
   (`pstrhttp_dispatch` works on any server).
 - `pstrhttp_resume`, `pstrhttp_stop`, `pstrhttp_stream_write` and
@@ -197,23 +197,26 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
   freed before that resume, and `pstrhttp_close` waits for it.
 - A context with a stream lives until both the backend's
   `exchange_done` and `pstrhttp_stream_end` (two references, see
-  `src/stream.c`). A backend parks the connection before the stream goes
+  `src/http/stream.c`). A backend parks the connection before the stream goes
   to sleep, and `kick` only ever hits a sleeping (parked) one. Shutdown
   closes streams with atomics only and never calls user code under a
   backend lock.
 - WebSocket connections live on one loop thread per server
-  (`src/ws.c`): every `pstrhttp_ws_vt` callback runs there. A backend's
+  (`src/ws/loop.c`): every `pstrhttp_ws_vt` callback runs there. A backend's
   `upgrade` writes the 101 and calls `pstrhttp__ws_attach`; the loop
   ends the exchange after `open` and calls the backend's `release`
   exactly once, from that thread. Other threads only queue frames under
   the connection's lock and schedule it; a connection is freed only by
   the loop, after `close` returned.
 - A connection of the built-in servers (http1, fastcgi) belongs to one loop thread
-  (`src/backend/loop.c`). Other threads only `post` it to the loop's
+  (`src/backend/conn.c`). Other threads only `post` it to the loop's
   mailbox, and only while it waits for that (parked, asleep, or with the
   WebSocket thread), so it is never posted twice. Such a connection can
   only be closed after `pstrhttp__exchange_cancel` or
   `pstrhttp__stream_close` succeeded (`detach`).
+- Private headers are included by their path under `src/`
+  (`"core/ctx.h"`). Each part has its own; include the ones a file uses.
+  `private.h` and `loop_private.h` are only for the files next to them.
 - What a protocol looks like on the wire stays in its `pstrhttp__wire`;
   states and timers stay in conn.c, threads and shutdown in loop.c, connection
   limits in accept.c.
@@ -221,7 +224,7 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
   with `pstrhttp__slice`.
 - Compare protocol names with `pstrhttp__same` or `pstrhttp__casecmp`
   (ASCII), never `pstrcaseequal`, which folds Unicode. Character tests
-  and other syntax used by several parsers belong in `src/syntax.h`, which
+  and other syntax used by several parsers belong in `src/proto/syntax.h`, which
   stays inline so a fuzz target still compiles one parser.
 - The HTTP/1.1 parser refuses anything two implementations could read
   differently (request smuggling); don't relax it for a client.

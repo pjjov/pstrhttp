@@ -10,7 +10,7 @@
 #ifndef PSTRHTTP_LOOP_PRIVATE_H
 #define PSTRHTTP_LOOP_PRIVATE_H
 
-#include "loop.h"
+#include "backend/loop.h"
 
 #include <cpolyfill/atomic.h>
 #include <cpolyfill/socket.h>

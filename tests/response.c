@@ -9,10 +9,10 @@
 
 #include "tests.h"
 
-#include "ctx.h"
-#include "response.h"
-#include "server.h"
-#include "tree.h"
+#include "core/ctx.h"
+#include "core/server.h"
+#include "core/tree.h"
+#include "http/response.h"
 
 #include <errno.h>
 #include <pstring/transform.h>

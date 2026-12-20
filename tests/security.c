@@ -10,10 +10,10 @@
 
 #include "tests.h"
 
-#include "ctx.h"
-#include "middleware.h"
-#include "server.h"
-#include "tree.h"
+#include "core/ctx.h"
+#include "core/server.h"
+#include "core/tree.h"
+#include "middleware/middleware.h"
 
 #include <cpolyfill/threads.h>
 #include <cpolyfill/time.h>

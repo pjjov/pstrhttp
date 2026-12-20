@@ -10,11 +10,11 @@
 
 #include "tests.h"
 
-#include "ctx.h"
-#include "server.h"
-#include "tree.h"
+#include "core/ctx.h"
+#include "core/server.h"
+#include "core/tree.h"
 
-#include "multipart.h"
+#include "proto/multipart.h"
 
 #include <allocator_std.h>
 #include <cpolyfill/errno.h>

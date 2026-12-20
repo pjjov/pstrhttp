@@ -10,7 +10,7 @@
 
 #include "tests.h"
 
-#include "wsframe.h"
+#include "proto/wsframe.h"
 
 #include <allocator_std.h>
 #include <errno.h>

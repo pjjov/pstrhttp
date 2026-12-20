@@ -4,31 +4,31 @@
 src = files(
     'backend/dispatch.c',
     'backend/net.c',
-    'cors.c',
-    'ctx.c',
-    'date.c',
-    'exchange.c',
-    'file.c',
-    'headers.c',
-    'mime.c',
-    'multipart.c',
-    'path.c',
-    'pipeline.c',
-    'pool.c',
-    'proxy.c',
-    'pstrhttp.c',
-    'ratelimit.c',
-    'request.c',
-    'response.c',
-    'router.c',
-    'static.c',
-    'stream.c',
-    'tree.c',
-    'worker.c',
-    'ws.c',
-    'ws_handshake.c',
-    'ws_loop.c',
-    'wsframe.c',
+    'core/ctx.c',
+    'core/exchange.c',
+    'core/path.c',
+    'core/pipeline.c',
+    'core/pool.c',
+    'core/router.c',
+    'core/server.c',
+    'core/tree.c',
+    'core/worker.c',
+    'http/date.c',
+    'http/file.c',
+    'http/mime.c',
+    'http/request.c',
+    'http/response.c',
+    'http/static.c',
+    'http/stream.c',
+    'middleware/cors.c',
+    'middleware/headers.c',
+    'middleware/proxy.c',
+    'middleware/ratelimit.c',
+    'proto/multipart.c',
+    'proto/wsframe.c',
+    'ws/handshake.c',
+    'ws/loop.c',
+    'ws/ws.c',
 )
 
 if microhttpd_dep.found()
@@ -36,11 +36,11 @@ if microhttpd_dep.found()
 endif
 
 if fastcgi_enabled
-    src += files('backend/fastcgi.c', 'fcgi.c')
+    src += files('backend/fastcgi.c', 'proto/fcgi.c')
 endif
 
 if http1_enabled
-    src += files('backend/http1.c', 'h1.c')
+    src += files('backend/http1.c', 'proto/h1.c')
 endif
 
 if fastcgi_enabled or http1_enabled
@@ -50,7 +50,7 @@ endif
 lib_deps = core_deps + backend_deps
 
 if serde_dep.found()
-    src += files('json.c')
+    src += files('http/json.c')
     lib_deps += serde_dep
 endif
 

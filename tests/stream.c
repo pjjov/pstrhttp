@@ -12,9 +12,9 @@
 
 #include "tests.h"
 
-#include "ctx.h"
-#include "server.h"
-#include "tree.h"
+#include "core/ctx.h"
+#include "core/server.h"
+#include "core/tree.h"
 
 #include <cpolyfill/atomic.h>
 #include <cpolyfill/threads.h>

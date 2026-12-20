@@ -9,7 +9,7 @@
 
 #include "tests.h"
 
-#include "path.h"
+#include "core/path.h"
 
 #include <errno.h>
 #include <string.h>
