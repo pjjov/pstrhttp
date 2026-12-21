@@ -14,7 +14,6 @@
 #include <cpolyfill/errno.h>
 #include <errno.h>
 #include <stdio.h>
-#include <string.h>
 
 int pstrhttp__listen(
     pstrhttp_t *srv, pf_socket_t *sock, bool *owned, int *port
@@ -60,25 +59,4 @@ int pstrhttp__listen(
     rc = pf_sockaddr_port(&addr);
     *port = rc > 0 ? rc : 0; /* A UNIX socket has none */
     return 0;
-}
-
-void pstrhttp__address_text(const struct sockaddr *sa, char *out, size_t size) {
-    out[0] = '\0';
-    if (!sa)
-        return;
-
-    if (sa->sa_family == AF_INET) {
-        const struct sockaddr_in *in4 = (const struct sockaddr_in *)sa;
-        pf_inet_ntop(AF_INET, &in4->sin_addr, out, size);
-    } else if (sa->sa_family == AF_INET6) {
-        static const unsigned char mapped[12] = { 0, 0, 0, 0, 0,    0,
-                                                  0, 0, 0, 0, 0xff, 0xff };
-        const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)sa;
-        const unsigned char *a = (const unsigned char *)&in6->sin6_addr;
-
-        if (memcmp(a, mapped, sizeof(mapped)) == 0)
-            pf_inet_ntop(AF_INET, a + 12, out, size);
-        else
-            pf_inet_ntop(AF_INET6, a, out, size);
-    }
 }

@@ -132,17 +132,6 @@ static int test_utf8(int seed, int i) {
             return PF_TEST_FAIL;
         }
     }
-
-    /* Split anywhere, fed in pieces. */
-    {
-        static const char euro[] = "\xE2\x82\xAC";
-        struct pstrhttp__utf8 u = { 0 };
-
-        PF_ASSERT_ALWAYS(pstrhttp__utf8_feed(&u, euro, 1));
-        PF_ASSERT_ALWAYS(!pstrhttp__utf8_done(&u));
-        PF_ASSERT_ALWAYS(pstrhttp__utf8_feed(&u, euro + 1, 2));
-        PF_ASSERT_ALWAYS(pstrhttp__utf8_done(&u));
-    }
     return PF_TEST_PASS;
 }
 

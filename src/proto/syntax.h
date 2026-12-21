@@ -52,31 +52,20 @@ static inline int pstrhttp__copy(
     return 0;
 }
 
-/** Compares ignoring case. */
-static inline bool pstrhttp__iequal(
-    const char *a, size_t aLength, const char *b, size_t bLength
+/** Compares a string ignoring case, for header names. Parsers compare each
+    header with several names, so other lengths are ruled out inline. */
+static inline bool pstrhttp__casecmp(
+    const pstring_t *a, const char *b, size_t length
 ) {
-    if (aLength != bLength)
-        return false;
-    for (size_t i = 0; i < aLength; i++) {
-        if (pf_tolower(a[i]) != pf_tolower(b[i]))
-            return false;
-    }
-    return true;
+    return pstrlen(a) == length && pstrcaseequalb_ascii(a, b, length);
 }
 
 /** Compares with a NUL-terminated `text`, ignoring case. */
 static inline bool pstrhttp__same(
     const char *data, size_t length, const char *text
 ) {
-    return pstrhttp__iequal(data, length, text, strlen(text));
-}
-
-/** Compares a string ignoring case, for header names. */
-static inline bool pstrhttp__casecmp(
-    const pstring_t *a, const char *b, size_t length
-) {
-    return pstrhttp__iequal(pstrbuf(a), pstrlen(a), b, length);
+    pstring_t s = pstrhttp__slice(data, length);
+    return pstrhttp__casecmp(&s, text, strlen(text));
 }
 
 /* Characters */
@@ -182,23 +171,8 @@ static inline int pstrhttp__unescape(const char *data, size_t left) {
     return hi < 0 || lo < 0 ? -1 : hi << 4 | lo;
 }
 
-/** Characters besides letters and digits that a path holds as they are. */
+/** Characters besides letters and digits that a path holds as they are,
+    for `pstrenc_url_safe`. */
 #define PSTRHTTP__PATH_SAFE "/-._~!$&'()*+,;=:@"
-
-/** Writes `c` to `out`, escaped unless it is a letter, a digit or in
-    `safe`. Returns the end of it, at most three bytes further. */
-static inline char *pstrhttp__escape(char *out, char c, const char *safe) {
-    static const char digits[] = "0123456789ABCDEF";
-    unsigned char u = (unsigned char)c;
-
-    if (pstrhttp__is_alnum_or(c, safe)) {
-        *out++ = c;
-    } else {
-        *out++ = '%';
-        *out++ = digits[u >> 4];
-        *out++ = digits[u & 15];
-    }
-    return out;
-}
 
 #endif /* PSTRHTTP_SYNTAX_H */

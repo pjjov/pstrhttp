@@ -34,7 +34,7 @@ static bool has_token(
         pstring_t item;
 
         while (pstrhttp__next_item(&p, end, &item)) {
-            if (pstrhttp__casecmp(&item, token, strlen(token)))
+            if (pstrcaseequals_ascii(&item, token, 0))
                 return true;
         }
     }

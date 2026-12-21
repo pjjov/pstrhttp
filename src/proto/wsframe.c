@@ -18,52 +18,6 @@
 #define KEEP_MAX ((size_t)64 << 10)
 
 /* ------------------------------------------------------------------------ */
-/* UTF-8                                                                    */
-/* ------------------------------------------------------------------------ */
-
-bool pstrhttp__utf8_feed(
-    struct pstrhttp__utf8 *u, const char *data, size_t length
-) {
-    for (size_t i = 0; i < length; i++) {
-        unsigned char c = (unsigned char)data[i];
-
-        if (u->need) {
-            if (c < u->lo || c > u->hi)
-                return false;
-            u->lo = 0x80;
-            u->hi = 0xBF;
-            u->need--;
-            continue;
-        }
-
-        /* Lead byte: the range of the first continuation byte rules out
-           overlong forms (E0, F0), surrogates (ED) and > U+10FFFF (F4). */
-        u->lo = 0x80;
-        u->hi = 0xBF;
-        if (c < 0x80)
-            continue;
-        if (c >= 0xC2 && c <= 0xDF) {
-            u->need = 1;
-        } else if (c >= 0xE0 && c <= 0xEF) {
-            u->need = 2;
-            if (c == 0xE0)
-                u->lo = 0xA0;
-            else if (c == 0xED)
-                u->hi = 0x9F;
-        } else if (c >= 0xF0 && c <= 0xF4) {
-            u->need = 3;
-            if (c == 0xF0)
-                u->lo = 0x90;
-            else if (c == 0xF4)
-                u->hi = 0x8F;
-        } else {
-            return false;
-        }
-    }
-    return true;
-}
-
-/* ------------------------------------------------------------------------ */
 /* Close frames                                                             */
 /* ------------------------------------------------------------------------ */
 
@@ -229,7 +183,7 @@ static int payload(struct pstrhttp__wsf *p, const char *data, size_t n) {
 
         /* Fail fast: invalid text is refused as soon as it arrives. */
         if (p->message == PSTRHTTP__WS_TEXT
-            && !pstrhttp__utf8_feed(&p->utf8, pstrbuf(&p->data) + at, n))
+            && !pstrutf8_feedb(&p->utf8, pstrbuf(&p->data) + at, n))
             return fail(p, EBADMSG, PSTRHTTP__WS_INVALID_DATA);
     }
     return 0;
@@ -265,7 +219,7 @@ static int end_frame(struct pstrhttp__wsf *p) {
     if (!p->fin)
         return 0;
 
-    if (p->message == PSTRHTTP__WS_TEXT && !pstrhttp__utf8_done(&p->utf8))
+    if (p->message == PSTRHTTP__WS_TEXT && !pstrutf8_done(&p->utf8))
         return fail(p, EBADMSG, PSTRHTTP__WS_INVALID_DATA);
 
     rc = p->fn(p->user, p->message, pstrbuf(&p->data), pstrlen(&p->data));
@@ -346,16 +300,14 @@ size_t pstrhttp__wsf_header(unsigned char *out, int opcode, uint64_t length) {
 /* ------------------------------------------------------------------------ */
 
 bool pstrhttp__ws_key_valid(const char *key, size_t length) {
-    /* 16 bytes: 22 characters and "==". The last character carries 2
-       bits, so its low 4 bits are zero: one of "AQgw". The decoder of
-       pstring takes missing padding, so it can't check this. */
-    if (length != 24 || key[22] != '=' || key[23] != '=')
+    pstring_t in = pstrhttp__slice(key, length), out;
+    char bytes[24]; /* The decoder wants room for more than the 16 */
+
+    if (length != 24)
         return false;
-    for (size_t i = 0; i < 22; i++) {
-        if (!pstrhttp__is_alnum_or(key[i], "+/"))
-            return false;
-    }
-    return strchr("AQgw", key[21]) != NULL;
+    pstrwrapb(&out, bytes, 0, sizeof(bytes));
+    return pstrdec_base64_strict(&out, &in) == PSTRING_OK
+        && pstrlen(&out) == 16;
 }
 
 #define ROL(x, n) (((x) << (n)) | ((x) >> (32 - (n))))

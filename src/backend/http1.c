@@ -163,7 +163,7 @@ static bool status_line(struct pstrhttp__conn *c, int status) {
 }
 
 static bool is_header(const pstrhttp__header *h, const char *name) {
-    return pstrhttp__casecmp(&h->name, name, strlen(name));
+    return pstrcaseequals_ascii(&h->name, name, 0);
 }
 
 /* True if a `Connection` field has the option `close`. */

@@ -60,8 +60,8 @@ src/proto/                      parsers without I/O, each one fuzzed
   h1.{c,h}                      strict HTTP/1.1 request head and chunked bodies
   fcgi.{c,h}                    FastCGI records, CGI variables -> request
   multipart.{c,h}               streaming multipart/form-data parser
-  wsframe.{c,h}                 RFC 6455 frame parser, incremental UTF-8
-                                validator, SHA-1 and handshake accept key
+  wsframe.{c,h}                 RFC 6455 frame parser, SHA-1 and handshake
+                                accept key
 src/backend/
   backend.h                     private backend vtable and backend -> core calls
   dispatch.c                    in-process tests

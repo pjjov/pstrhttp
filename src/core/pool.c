@@ -16,14 +16,6 @@
 #include <errno.h>
 #include <string.h>
 
-static size_t arena_size(const arena_allocator_t *arena) {
-    size_t total = 0;
-
-    for (const struct arena_block *b = arena->block; b; b = b->next)
-        total += b->allocated;
-    return total;
-}
-
 static void ctx_destroy(pstrhttp_t *srv, pstrhttp_ctx_t *ctx) {
     arena_allocator_free(&ctx->arena);
     pstrhttp__free(srv, ctx, sizeof(*ctx));
@@ -99,12 +91,7 @@ void pstrhttp__ctx_put(pstrhttp_ctx_t *ctx) {
     pstrfree(&ctx->body);
     pstrfree(&ctx->resBody);
 
-    if (arena_size(&ctx->arena) > PSTRHTTP__POOL_ARENA_MAX) {
-        arena_allocator_free(&ctx->arena);
-        arena_allocator_init(&ctx->arena, srv->allocator);
-    } else {
-        deallocate_all(pstrhttp__ctx_arena(ctx));
-    }
+    arena_allocator_trim(&ctx->arena, PSTRHTTP__POOL_ARENA_MAX);
 
     pf_mtx_lock(&pool->s.lock);
     if (pool->s.size < PSTRHTTP__POOL_MAX) {

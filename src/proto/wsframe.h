@@ -70,24 +70,7 @@ typedef int(pstrhttp__wsf_fn)(
     void *user, int opcode, const char *data, size_t length
 );
 
-/** Incremental UTF-8 validator: rejects overlong forms, surrogates and
-    code points past U+10FFFF as soon as the offending byte arrives. */
-struct pstrhttp__utf8 {
-    unsigned char need;   /** Continuation bytes still expected */
-    unsigned char lo, hi; /** Range of the next continuation byte */
-};
-
-/** Checks `length` more bytes. Returns false on the first invalid one. */
-bool pstrhttp__utf8_feed(
-    struct pstrhttp__utf8 *u, const char *data, size_t length
-);
-
-/** True if the bytes so far end on a character boundary. */
-static inline bool pstrhttp__utf8_done(const struct pstrhttp__utf8 *u) {
-    return u->need == 0;
-}
-
-/** Checks a whole string. */
+/** Checks a whole string for valid UTF-8. */
 static inline bool pstrhttp__utf8_valid(const char *data, size_t length) {
     pstring_t s = pstrhttp__slice(data, length);
     return pstrisutf8(&s) == PSTRING_TRUE;
@@ -115,7 +98,7 @@ struct pstrhttp__wsf {
        text message. */
     int message; /** Its opcode, 0 when none */
     pstring_t data;
-    struct pstrhttp__utf8 utf8;
+    pstrutf8_t utf8;
 
     /* Control frame payload. */
     char control[PSTRHTTP__WS_CONTROL_MAX];

@@ -10,6 +10,8 @@
 #include "proto/fcgi.h"
 #include "proto/syntax.h"
 
+#include <pstring/encoding.h>
+#include <pstring/transform.h>
 #include <string.h>
 
 void pstrhttp__fcgi_header(char *out, int type, unsigned id, size_t length) {
@@ -198,13 +200,6 @@ static int add_http(
     return add_header(req, h, value);
 }
 
-/* Escapes a decoded path again. */
-static char *put_path(char *out, const pstring_t *path) {
-    for (size_t i = 0; i < pstrlen(path); i++)
-        out = pstrhttp__escape(out, pstrbuf(path)[i], PSTRHTTP__PATH_SAFE);
-    return out;
-}
-
 /** Variables that become headers or parts of the target. */
 struct cgi {
     pstring_t type, size, script, path, query;
@@ -269,17 +264,25 @@ static int body_headers(
 
 /* Rebuilds the target in `text` from the decoded parts. */
 static pstring_t build_target(const struct cgi *cgi, char *text) {
-    char *out = put_path(put_path(text, &cgi->script), &cgi->path);
     size_t query = pstrlen(&cgi->query);
+    pstring_t out;
 
-    if (out == text)
-        *out++ = '/';
+    /* Escaping at most triples the paths, so nothing here can fail. */
+    pstrwrapb(
+        &out,
+        text,
+        0,
+        3 * (pstrlen(&cgi->script) + pstrlen(&cgi->path)) + query + 2
+    );
+    pstrenc_url_safe(&out, &cgi->script, PSTRHTTP__PATH_SAFE);
+    pstrenc_url_safe(&out, &cgi->path, PSTRHTTP__PATH_SAFE);
+    if (!pstrlen(&out))
+        pstrcatc(&out, '/');
     if (query) {
-        *out++ = '?';
-        memcpy(out, pstrbuf(&cgi->query), query);
-        out += query;
+        pstrcatc(&out, '?');
+        pstrcat(&out, &cgi->query);
     }
-    return pstrhttp__slice(text, (size_t)(out - text));
+    return pstrhttp__slice(text, pstrlen(&out));
 }
 
 int pstrhttp__fcgi_parse(

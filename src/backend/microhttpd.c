@@ -278,7 +278,7 @@ static pstrhttp_ctx_t *begin(struct req *r, const char *method) {
     info = MHD_get_connection_info(
         r->connection, MHD_CONNECTION_INFO_CLIENT_ADDRESS
     );
-    pstrhttp__address_text(
+    pf_sockaddr_host_sa(
         info ? info->client_addr : NULL, address, sizeof(address)
     );
 

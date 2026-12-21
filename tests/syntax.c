@@ -76,7 +76,6 @@ static int test_number(int seed, int i) {
 }
 
 static int test_escapes(int seed, int i) {
-    char out[3];
     (void)seed, (void)i;
 
     PF_ASSERT_ALWAYS_EQ(pstrhttp__unescape("%4a", 3), 'J');
@@ -84,16 +83,6 @@ static int test_escapes(int seed, int i) {
     PF_ASSERT_ALWAYS_EQ(pstrhttp__unescape("%00", 3), 0);
     PF_ASSERT_ALWAYS_EQ(pstrhttp__unescape("%4a", 2), -1);
     PF_ASSERT_ALWAYS_EQ(pstrhttp__unescape("%g0", 3), -1);
-
-    PF_ASSERT_ALWAYS(
-        pstrhttp__escape(out, '/', PSTRHTTP__PATH_SAFE) == out + 1
-    );
-    PF_ASSERT_ALWAYS_EQ(out[0], '/');
-    PF_ASSERT_ALWAYS(
-        pstrhttp__escape(out, '\xE9', PSTRHTTP__PATH_SAFE) == out + 3
-    );
-    PF_ASSERT_ALWAYS(memcmp(out, "%E9", 3) == 0);
-    PF_ASSERT_ALWAYS(pstrhttp__escape(out, '\0', "") == out + 3);
     return PF_TEST_PASS;
 }
 

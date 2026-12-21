@@ -560,7 +560,7 @@ static bool fcgi_admit(pstrhttp_t *srv, const pf_sockaddr_t *peer) {
     char address[48];
     size_t length;
 
-    pstrhttp__address_text(&peer->u.sa, address, sizeof(address));
+    pf_sockaddr_host(peer, address, sizeof(address));
     length = strlen(address);
     if (!p || !length)
         return true; /* Everyone, or a UNIX socket */
@@ -601,22 +601,8 @@ static bool inherited(void) {
 static int listen_unix(
     pstrhttp_t *srv, const char *path, int backlog, pf_socket_t *sock
 ) {
-    int rc = pf_unix_listen(sock, path, backlog);
-    pf_stat_t info;
+    int rc = pf_unix_listen_replace(sock, path, backlog);
 
-    if (rc == PF_EADDRINUSE && path[0] != '@' && pf_lstat(path, &info) == 0
-        && info.type == PF_FILE_SOCKET) {
-        /* Left behind by a server that is gone? */
-        pf_socket_t probe;
-
-        rc = pf_unix_connect(&probe, path);
-        if (!rc)
-            pf_socket_close(probe);
-        if (rc == PF_ECONNREFUSED && pf_unlink(path) == 0)
-            rc = pf_unix_listen(sock, path, backlog);
-        else
-            rc = PF_EADDRINUSE;
-    }
     if (!rc)
         return 0;
     pstrhttp__log(

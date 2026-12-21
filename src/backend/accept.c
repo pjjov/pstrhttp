@@ -11,7 +11,6 @@
 #include "backend/backend.h"
 #include "backend/loop.h"
 #include "backend/loop_private.h"
-#include "backend/net.h"
 #include "core/server.h"
 
 #include <cpolyfill/errno.h>
@@ -122,7 +121,7 @@ static void new_conn(
         return;
     }
     if (h->wire->direct)
-        pstrhttp__address_text(&peer->u.sa, c->address, sizeof(c->address));
+        pf_sockaddr_host(peer, c->address, sizeof(c->address));
     if (!address_enter(h, c->address)) {
         pf_socket_close(sock);
         pstrhttp__free(h->srv, c, conn_size(h->wire));

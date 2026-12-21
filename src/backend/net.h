@@ -24,8 +24,4 @@ int pstrhttp__listen(
     pstrhttp_t *srv, pf_socket_t *sock, bool *owned, int *port
 );
 
-/** Writes an IP address without its port, IPv4-mapped IPv6 addresses
-    (dual stack) as plain IPv4; "" for other families and NULL. */
-void pstrhttp__address_text(const struct sockaddr *sa, char *out, size_t size);
-
 #endif /* PSTRHTTP_NET_H */

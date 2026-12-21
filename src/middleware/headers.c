@@ -14,30 +14,14 @@
 #include "http/response.h"
 #include "proto/syntax.h"
 
+#include <cpolyfill/string.h>
 #include <errno.h>
 #include <string.h>
 
 PSTR_API int pstrhttp_secure_equal(const pstring_t *a, const pstring_t *b) {
-    const volatile unsigned char *x, *y;
-    size_t la, lb;
-    unsigned diff;
-
-    if (!a || !b)
-        return 0;
-
-    x = (const volatile unsigned char *)pstrbuf(a);
-    y = (const volatile unsigned char *)pstrbuf(b);
-    la = pstrlen(a);
-    lb = pstrlen(b);
-
-    /* Walks all of `a` whatever `b` holds, so the time only depends on
-       the lengths. Past the end of `b`, `a` is compared with itself. */
-    diff = la != lb;
-    for (size_t i = 0; i < la; i++) {
-        unsigned char c = i < lb ? y[i] : x[i];
-        diff |= x[i] ^ c;
-    }
-    return diff == 0;
+    /* Lengths aren't secret. */
+    return a && b && pstrlen(a) == pstrlen(b)
+        && pf_memequal_ct(pstrbuf(a), pstrbuf(b), pstrlen(a));
 }
 
 static bool has_header(pstrhttp_ctx_t *ctx, const char *name) {

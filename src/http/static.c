@@ -37,6 +37,7 @@
 #include <cpolyfill/fs.h>
 #include <cpolyfill/io.h>
 #include <errno.h>
+#include <pstring/encoding.h>
 #include <pstring/transform.h>
 #include <stdio.h>
 #include <string.h>
@@ -101,20 +102,6 @@ static int open_checked(pstrhttp_ctx_t *ctx, const char *path, unsigned flags) {
     return pf_open(real, PF_O_RDONLY | PF_O_CLOEXEC, 0);
 }
 
-/* Percent-encodes a decoded path for `Location`. */
-static int encode_path(pstring_t *out, const pstring_t *path) {
-    for (size_t i = 0; i < pstrlen(path); i++) {
-        char text[3];
-        char *end = pstrhttp__escape(
-            text, pstrbuf(path)[i], PSTRHTTP__PATH_SAFE
-        );
-
-        if (pstrcatb(out, text, (size_t)(end - text)))
-            return ENOMEM;
-    }
-    return 0;
-}
-
 /* Redirects a directory to its URL with a trailing slash. The location
    is rebuilt from the normalized path, so it always starts with exactly
    one `/` and can't point to another host. */
@@ -124,7 +111,8 @@ static int add_slash(pstrhttp_ctx_t *ctx) {
     pstring_t location = { 0 };
 
     if (pstralloc(&location, pstrlen(&ctx->path) + 16, pstrhttp__ctx_arena(ctx))
-        || encode_path(&location, &ctx->path) || pstrcats(&location, "/", 0))
+        || pstrenc_url_safe(&location, &ctx->path, PSTRHTTP__PATH_SAFE)
+        || pstrcats(&location, "/", 0))
         return -ENOMEM;
 
     /* The query as sent, if it is a valid header value. */
