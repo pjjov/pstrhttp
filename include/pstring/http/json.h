@@ -5,7 +5,7 @@
     SPDX-License-Identifier: Apache-2.0
 */
 
-/*  JSON bodies through pstring-serde.
+/** Module: JSON bodies through pstring-serde.
 
     Installed when the library is built with the `json` option; link
     `pstring-serde` as well. The same `pserde_fn` that describes a struct

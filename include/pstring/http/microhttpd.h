@@ -5,7 +5,7 @@
     SPDX-License-Identifier: Apache-2.0
 */
 
-/*  libmicrohttpd backend (libmicrohttpd 1.0 or later).
+/** Module: libmicrohttpd backend (libmicrohttpd 1.0 or later).
 
     Installed only when the library is built with this backend. Include
     `<microhttpd.h>` yourself to use the native handles.

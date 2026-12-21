@@ -5,7 +5,7 @@
     SPDX-License-Identifier: Apache-2.0
 */
 
-/*  FastCGI backend, for running behind a web server.
+/** Module: FastCGI backend, for running behind a web server.
 
     Built in, without libfcgi, on the same event loop as the built-in
     HTTP/1.1 server: exchanges can be suspended, responses streamed, and

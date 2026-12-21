@@ -5,7 +5,7 @@
     SPDX-License-Identifier: Apache-2.0
 */
 
-/*  Overview
+/** Module: HTTP server framework.
 
     A server is a tree of nodes. The root node is created with the server,
     groups add a path prefix, and routes are the leaves that handle requests.
@@ -27,16 +27,19 @@
     and stays valid until the response is sent.
 
     Pipeline of a request matched to a route:
-        1. BEFORE hooks, from the root down to the route
-        2. the request body is read
-        3. the route handler
-        4. AFTER hooks, from the route up to the root
+
+    1. BEFORE hooks, from the root down to the route
+    2. the request body is read
+    3. the route handler
+    4. AFTER hooks, from the route up to the root
+
     If a step fails, ERROR hooks run from the failing node up to the root,
     then the AFTER hooks run. ERROR and AFTER hooks only run on the nodes
     whose BEFORE hooks ran: when a BEFORE hook of a group fails or returns
     `PSTRHTTP_END`, the hooks of the nodes below it are skipped. If an
     AFTER hook fails, ERROR hooks run from its node up, then the remaining
     AFTER hooks; a second failure is rendered without ERROR hooks.
+
     Hooks on the root also run for requests that match no route
     (`pstrhttp_route_of` returns NULL), so CORS preflights, logging and
     custom 404 pages work. Unmatched requests fail with 404, or 405 with
@@ -69,15 +72,22 @@ extern "C" {
 
 typedef struct allocator_t allocator_t;
 
-typedef struct pstrhttp_t pstrhttp_t;               /** Server */
-typedef struct pstrhttp_node_t pstrhttp_node_t;     /** Root, group or route */
-typedef struct pstrhttp_ctx_t pstrhttp_ctx_t;       /** One HTTP exchange */
-typedef struct pstrhttp_stream_t pstrhttp_stream_t; /** Streamed response */
-typedef struct pstrhttp_ws_t pstrhttp_ws_t;         /** WebSocket connection */
+/** Server, see `pstrhttp_open`. */
+typedef struct pstrhttp_t pstrhttp_t;
 
-/* ------------------------------------------------------------------------ */
-/* Constants                                                                */
-/* ------------------------------------------------------------------------ */
+/** Node of the tree: the root, a group or a route. */
+typedef struct pstrhttp_node_t pstrhttp_node_t;
+
+/** Context of one HTTP exchange. */
+typedef struct pstrhttp_ctx_t pstrhttp_ctx_t;
+
+/** Streamed response, see `pstrhttp_stream`. */
+typedef struct pstrhttp_stream_t pstrhttp_stream_t;
+
+/** WebSocket connection, see `pstrhttp_ws`. */
+typedef struct pstrhttp_ws_t pstrhttp_ws_t;
+
+/** Group: Constants */
 
 /** Request methods. Values are bits, so a route can accept several. */
 enum pstrhttp_method {
@@ -114,9 +124,9 @@ enum pstrhttp_result {
 
 /** Points of the pipeline where hooks are attached. */
 enum pstrhttp_phase {
-    PSTRHTTP_PHASE_BEFORE, /** Guards, authentication, validation */
-    PSTRHTTP_PHASE_AFTER,  /** Response headers, transformation, access logs */
-    PSTRHTTP_PHASE_ERROR,  /** Error responses (NestJS exception filters) */
+    PSTRHTTP_PHASE_BEFORE, /**< Guards, authentication, validation */
+    PSTRHTTP_PHASE_AFTER,  /**< Response headers, transformation, access logs */
+    PSTRHTTP_PHASE_ERROR,  /**< Error responses (NestJS exception filters) */
 };
 
 /** HTTP backend implementations. */
@@ -125,9 +135,10 @@ enum pstrhttp_backend {
         (see `struct pstrhttp_tls`) or the former wasn't built. Never
         FastCGI. */
     PSTRHTTP_BACKEND_AUTO = 0,
-    PSTRHTTP_BACKEND_MICROHTTPD, /** libmicrohttpd, `pstring/http/microhttpd.h` */
-    PSTRHTTP_BACKEND_FASTCGI,    /** FastCGI, `pstring/http/fastcgi.h` */
-    PSTRHTTP_BACKEND_HTTP1,      /** Built-in HTTP/1.1 server, without TLS */
+    /** libmicrohttpd, `pstring/http/microhttpd.h` */
+    PSTRHTTP_BACKEND_MICROHTTPD,
+    PSTRHTTP_BACKEND_FASTCGI, /**< FastCGI, `pstring/http/fastcgi.h` */
+    PSTRHTTP_BACKEND_HTTP1,   /**< Built-in HTTP/1.1 server, without TLS */
 };
 
 /** Returns non-zero if `backend` was built into this library. */
@@ -156,9 +167,7 @@ enum pstrhttp_log_level {
     PSTRHTTP_LOG_ERROR,
 };
 
-/* ------------------------------------------------------------------------ */
-/* Callbacks                                                                */
-/* ------------------------------------------------------------------------ */
+/** Group: Callbacks */
 
 /** Route handler and hook.
     Returns a `pstrhttp_result` or a negative errno code.
@@ -188,9 +197,9 @@ typedef int(pstrhttp_data_fn)(
 
 /** One part of a `multipart/form-data` body. */
 struct pstrhttp_part {
-    const pstring_t *name;        /** Form field name */
-    const pstring_t *filename;    /** File name, or NULL for plain fields */
-    const pstring_t *contentType; /** Content type, or NULL */
+    const pstring_t *name;        /**< Form field name */
+    const pstring_t *filename;    /**< File name, or NULL for plain fields */
+    const pstring_t *contentType; /**< Content type, or NULL */
 };
 
 /** Receives a `multipart/form-data` body in chunks.
@@ -207,23 +216,21 @@ typedef int(pstrhttp_part_fn)(
     size_t length
 );
 
-/* ------------------------------------------------------------------------ */
-/* Server                                                                   */
-/* ------------------------------------------------------------------------ */
+/** Group: Server */
 
 /** Resource limits. Zero means the library default. Timeouts are the ones
     of the built-in servers; they also refuse requests with more than
     128 header fields (431). */
 struct pstrhttp_limits {
-    size_t maxBody;        /** Bytes of a buffered request body (1 MiB) */
-    size_t maxHeaders;     /** Bytes of the request line and headers (16 KiB) */
-    size_t maxConnections; /** Simultaneous connections */
-    size_t maxPerAddress;  /** Simultaneous connections from one address */
-    size_t maxWsMessage;   /** Bytes of one WebSocket message, either
+    size_t maxBody;    /**< Bytes of a buffered request body (1 MiB) */
+    size_t maxHeaders; /**< Bytes of the request line and headers (16 KiB) */
+    size_t maxConnections;    /**< Simultaneous connections */
+    size_t maxPerAddress;     /**< Simultaneous connections from one address */
+    size_t maxWsMessage;      /**< Bytes of one WebSocket message, either
                                way (1 MiB) */
-    unsigned headerTimeoutMs; /** Time to receive the request headers (30 s) */
-    unsigned bodyTimeoutMs;   /** Time between two body chunks (60 s) */
-    unsigned idleTimeoutMs;   /** Keep-alive time between requests, and
+    unsigned headerTimeoutMs; /**< Time to receive the request headers (30 s) */
+    unsigned bodyTimeoutMs;   /**< Time between two body chunks (60 s) */
+    unsigned idleTimeoutMs;   /**< Keep-alive time between requests, and
                                   WebSocket silence: a ping after half,
                                   dropped after all of it (60 s) */
 };
@@ -234,18 +241,18 @@ struct pstrhttp_limits {
     ENOTSUP. The alternative is a reverse proxy, with
     `PSTRHTTP_OPT_TRUST_PROXY`. */
 struct pstrhttp_tls {
-    const char *certFile;    /** PEM certificate chain */
-    const char *keyFile;     /** PEM private key */
-    const char *keyPassword; /** Private key password, or NULL */
+    const char *certFile;    /**< PEM certificate chain */
+    const char *keyFile;     /**< PEM private key */
+    const char *keyPassword; /**< Private key password, or NULL */
 };
 
 /** Server creation options. Zero-initialize, then set what you need. */
 struct pstrhttp_opt {
     enum pstrhttp_backend backend;
-    unsigned flags; /** `pstrhttp_opt_flags` */
+    unsigned flags; /**< `pstrhttp_opt_flags` */
 
-    const char *address; /** Address to bind, NULL for all interfaces */
-    int port;            /** Port to bind, 0 for an ephemeral port */
+    const char *address; /**< Address to bind, NULL for all interfaces */
+    int port;            /**< Port to bind, 0 for an ephemeral port */
     /** Listening socket, used with `PSTRHTTP_OPT_SOCKET`. It stays the
         caller's: `pstrhttp_close` doesn't close it. */
     int socket;
@@ -324,11 +331,12 @@ PSTR_API int pstrhttp_port(const pstrhttp_t *srv);
 */
 PSTR_API pstrhttp_node_t *pstrhttp_root(pstrhttp_t *srv);
 
-/* ------------------------------------------------------------------------ */
-/* Building the tree (initialization only)                                  */
-/* ------------------------------------------------------------------------ */
+/** Group: Building the tree (initialization only) */
 
-/*  Path syntax:
+/** Name: Path syntax
+
+    Paths of groups and routes follow these rules:
+
     - Prefixes and paths are joined with `/`; leading, trailing and
       repeated slashes don't matter (`"/api/"` + `"users"` = `/api/users`).
     - `/users/:id` captures one segment as parameter `id`.
@@ -336,6 +344,7 @@ PSTR_API pstrhttp_node_t *pstrhttp_root(pstrhttp_t *srv);
       parameter `path`. It is only allowed at the end of a route path.
     - Patterns match decoded paths, so they can't contain `%`, `?`, `#`,
       control characters, or `.` and `..` segments.
+
     Static segments win over parameters, and parameters over `*` captures;
     if the rest of the path doesn't match, the next option is tried.
     Two routes that can match the same path with the same method make
@@ -377,7 +386,7 @@ struct pstrhttp_route_def {
     unsigned methods;
     const char *path;
     pstrhttp_fn *handler;
-    const char *name; /** Optional, see `pstrhttp_name` */
+    const char *name; /**< Optional, see `pstrhttp_name` */
 };
 
 /** Adds every route of a table that ends with a zeroed entry. */
@@ -418,11 +427,11 @@ PSTR_API int pstrhttp_body_multipart(
 
 /** Flags for `pstrhttp_static` and `pstrhttp_send_file`. */
 enum pstrhttp_file_flags {
-    PSTRHTTP_FILE_INDEX = 1u << 0,     /** Serve `index.html` for directories */
-    PSTRHTTP_FILE_DOTFILES = 1u << 1,  /** Allow names starting with `.` */
-    PSTRHTTP_FILE_SYMLINKS = 1u << 2,  /** Follow symlinks leaving `dir` */
-    PSTRHTTP_FILE_DOWNLOAD = 1u << 3,  /** Add `Content-Disposition` */
-    PSTRHTTP_FILE_IMMUTABLE = 1u << 4, /** Long-lived `Cache-Control` */
+    PSTRHTTP_FILE_INDEX = 1u << 0,    /**< Serve `index.html` for directories */
+    PSTRHTTP_FILE_DOTFILES = 1u << 1, /**< Allow names starting with `.` */
+    PSTRHTTP_FILE_SYMLINKS = 1u << 2, /**< Follow symlinks leaving `dir` */
+    PSTRHTTP_FILE_DOWNLOAD = 1u << 3, /**< Add `Content-Disposition` */
+    PSTRHTTP_FILE_IMMUTABLE = 1u << 4, /**< Long-lived `Cache-Control` */
 };
 
 /** Serves files from `dir` under `prefix` for GET and HEAD, like
@@ -440,9 +449,7 @@ PSTR_API pstrhttp_node_t *pstrhttp_static(
     pstrhttp_node_t *parent, const char *prefix, const char *dir, unsigned flags
 );
 
-/* ------------------------------------------------------------------------ */
-/* Keyed values (configuration, decorators and dependencies)                */
-/* ------------------------------------------------------------------------ */
+/** Group: Keyed values (configuration, decorators and dependencies) */
 
 /** A key is identified by its address, so keys from different libraries
     never collide and a misspelled key doesn't compile. The name is only
@@ -513,10 +520,9 @@ PSTR_API int pstrhttp_defer(
     pstrhttp_ctx_t *ctx, pstrhttp_free_fn *fn, void *value
 );
 
-/* ------------------------------------------------------------------------ */
-/* Context                                                                  */
-/* ------------------------------------------------------------------------ */
+/** Group: Context */
 
+/** Returns the server that runs the exchange. */
 PSTR_API pstrhttp_t *pstrhttp_server(pstrhttp_ctx_t *ctx);
 
 /** Returns the matched route, or NULL if none matched. */
@@ -539,9 +545,7 @@ PSTR_API void pstrhttp_log(
     pstrhttp_ctx_t *ctx, int level, const char *format, ...
 );
 
-/* ------------------------------------------------------------------------ */
-/* Request                                                                  */
-/* ------------------------------------------------------------------------ */
+/** Group: Request */
 
 /** Returns the method as a `pstrhttp_method` bit. */
 PSTR_API unsigned pstrhttp_method(pstrhttp_ctx_t *ctx);
@@ -622,9 +626,7 @@ PSTR_API const pstring_t *pstrhttp_bearer(pstrhttp_ctx_t *ctx);
 */
 PSTR_API int pstrhttp_aborted(pstrhttp_ctx_t *ctx);
 
-/* ------------------------------------------------------------------------ */
-/* Response                                                                 */
-/* ------------------------------------------------------------------------ */
+/** Group: Response */
 
 /** Sets the response status. The default is 200. */
 PSTR_API void pstrhttp_status(pstrhttp_ctx_t *ctx, int status);
@@ -708,18 +710,19 @@ PSTR_API int pstrhttp_send_fd(
 enum pstrhttp_cookie_flags {
     PSTRHTTP_COOKIE_SECURE = 1u << 0,
     PSTRHTTP_COOKIE_HTTPONLY = 1u << 1,
-    PSTRHTTP_COOKIE_LAX = 1u << 2,    /** SameSite=Lax */
-    PSTRHTTP_COOKIE_STRICT = 1u << 3, /** SameSite=Strict */
-    PSTRHTTP_COOKIE_NONE = 1u << 4,   /** SameSite=None, requires SECURE */
+    PSTRHTTP_COOKIE_LAX = 1u << 2,    /**< SameSite=Lax */
+    PSTRHTTP_COOKIE_STRICT = 1u << 3, /**< SameSite=Strict */
+    PSTRHTTP_COOKIE_NONE = 1u << 4,   /**< SameSite=None, requires SECURE */
 };
 
+/** A cookie for `pstrhttp_set_cookie`. */
 struct pstrhttp_cookie {
     const char *name;
     const char *value;
-    const char *path;   /** NULL for "/" */
-    const char *domain; /** NULL for the request host only */
-    int64_t maxAge;     /** Seconds, 0 for a session cookie, < 0 deletes */
-    unsigned flags;     /** `pstrhttp_cookie_flags` */
+    const char *path;   /**< NULL for "/" */
+    const char *domain; /**< NULL for the request host only */
+    int64_t maxAge;     /**< Seconds, 0 for a session cookie, < 0 deletes */
+    unsigned flags;     /**< `pstrhttp_cookie_flags` */
 };
 
 /** Adds a `Set-Cookie` header. */
@@ -727,9 +730,7 @@ PSTR_API int pstrhttp_set_cookie(
     pstrhttp_ctx_t *ctx, const struct pstrhttp_cookie *cookie
 );
 
-/* ------------------------------------------------------------------------ */
-/* Errors                                                                   */
-/* ------------------------------------------------------------------------ */
+/** Group: Errors */
 
 /** Fails the exchange with an HTTP status and a message for the client,
     formatted into the arena. ERROR hooks decide how it is rendered; by
@@ -748,9 +749,7 @@ PSTR_API int pstrhttp_error(
     pstrhttp_ctx_t *ctx, const pstring_t **message, int *errnum
 );
 
-/* ------------------------------------------------------------------------ */
-/* Deferred responses and streaming                                         */
-/* ------------------------------------------------------------------------ */
+/** Group: Deferred responses and streaming */
 
 /** Suspends the exchange so it can be finished later, from any thread.
     The server thread moves on to other connections.
@@ -784,10 +783,10 @@ PSTR_API pstrhttp_stream_t *pstrhttp_stream(pstrhttp_ctx_t *ctx);
     must not overlap). The queue holds up to 64 writes and 1 MiB; a write
     to an empty queue is always taken. Data written during the pipeline
     is sent after it, so a handler that writes more gets EAGAIN.
-    Errors: EAGAIN (queue full: the notify callback runs once there is
+    Errors: "EAGAIN (queue full: the notify callback runs once there is
     room), EPIPE (the client disconnected, shutdown closed the stream or
     an error response replaced it), EINVAL (after `pstrhttp_stream_end`),
-    ENOMEM.
+    ENOMEM."
 */
 PSTR_API int pstrhttp_stream_write(
     pstrhttp_stream_t *stream, const char *data, size_t length
@@ -822,16 +821,17 @@ PSTR_API void pstrhttp_stream_notify(
     for every stream, also after EPIPE. `stream` is invalid afterwards. */
 PSTR_API void pstrhttp_stream_end(pstrhttp_stream_t *stream);
 
-/* ------------------------------------------------------------------------ */
-/* WebSockets                                                               */
-/* ------------------------------------------------------------------------ */
+/** Group: WebSockets */
 
+/** Types of WebSocket messages. */
 enum pstrhttp_ws_type {
     PSTRHTTP_WS_TEXT = 1,
     PSTRHTTP_WS_BINARY = 2,
 };
 
-/*  A WebSocket endpoint answers `GET` handshakes (RFC 6455, version 13,
+/** Name: WebSocket endpoints
+
+    A WebSocket endpoint answers `GET` handshakes (RFC 6455, version 13,
     no body) like a route: BEFORE hooks run first, so guards, rate limits
     and `Origin` checks belong there (browsers don't apply CORS to
     WebSockets, so a cookie-authenticated endpoint must check `Origin`
@@ -887,9 +887,9 @@ PSTR_API pstrhttp_node_t *pstrhttp_ws(
 /** Queues a copy of a message. Callable from any thread until the
     `close` callback returns. A message to an empty queue always fits;
     otherwise the queue holds 256 messages or 1 MiB.
-    Errors: EAGAIN (queue full: try again later), EPIPE (closing or
+    Errors: "EAGAIN (queue full: try again later), EPIPE (closing or
     closed), EMSGSIZE (over `limits.maxWsMessage`), EINVAL (bad type, or
-    text that isn't valid UTF-8), ENOMEM.
+    text that isn't valid UTF-8), ENOMEM."
 */
 PSTR_API int pstrhttp_ws_send(
     pstrhttp_ws_t *ws,
@@ -914,21 +914,20 @@ PSTR_API void pstrhttp_ws_set_data(pstrhttp_ws_t *ws, void *data);
 /** Finds a value from the endpoint node up to the root. */
 PSTR_API void *pstrhttp_ws_get(pstrhttp_ws_t *ws, const pstrhttp_key_t *key);
 
-/* ------------------------------------------------------------------------ */
-/* Security middleware                                                      */
-/* ------------------------------------------------------------------------ */
+/** Group: Security middleware */
 
+/** Options for `pstrhttp_use_cors`. */
 struct pstrhttp_cors {
     /** NULL-terminated list of origins (`https://app.example`), compared
         whole and ignoring case; "*" for any. */
     const char *const *origins;
-    unsigned methods; /** Allowed methods, 0 for those of the routes */
+    unsigned methods; /**< Allowed methods, 0 for those of the routes */
     /** Allowed request headers (`"Content-Type, Authorization"`), or NULL
         for only the CORS-safelisted ones. */
     const char *headers;
-    const char *exposeHeaders; /** Exposed response headers, or NULL */
-    unsigned maxAge;           /** Seconds to cache preflight results, or 0 */
-    int credentials;           /** Allow credentials, not with "*" */
+    const char *exposeHeaders; /**< Exposed response headers, or NULL */
+    unsigned maxAge;           /**< Seconds to cache preflight results, or 0 */
+    int credentials;           /**< Allow credentials, not with "*" */
 };
 
 /** Handles CORS under `node`, in a BEFORE hook. The options are copied.
@@ -984,10 +983,9 @@ PSTR_API int pstrhttp_use_rate_limit(
 */
 PSTR_API int pstrhttp_secure_equal(const pstring_t *a, const pstring_t *b);
 
-/* ------------------------------------------------------------------------ */
-/* Testing                                                                  */
-/* ------------------------------------------------------------------------ */
+/** Group: Testing */
 
+/** A request header for `pstrhttp_dispatch`. */
 struct pstrhttp_header {
     const char *name;
     const char *value;
@@ -995,19 +993,19 @@ struct pstrhttp_header {
 
 /** A request for `pstrhttp_dispatch`. */
 struct pstrhttp_request {
-    const char *method; /** "GET" when NULL */
+    const char *method; /**< "GET" when NULL */
     const char *url;
     const struct pstrhttp_header *headers;
     size_t headerCount;
     const char *body;
     size_t bodyLength;
-    const char *remoteAddr; /** "127.0.0.1" when NULL */
+    const char *remoteAddr; /**< "127.0.0.1" when NULL */
 };
 
 /** A response captured by `pstrhttp_dispatch`. */
 struct pstrhttp_response {
     int status;
-    pstring_t headers; /** Raw header block, `Name: value\r\n` lines */
+    pstring_t headers; /**< Raw header block, `Name: value\r\n` lines */
     pstring_t body;
 };
 
@@ -1030,6 +1028,7 @@ PSTR_API const char *pstrhttp_response_header(
     const struct pstrhttp_response *res, const char *name, size_t *length
 );
 
+/** Frees a response captured by `pstrhttp_dispatch`. */
 PSTR_API void pstrhttp_response_free(struct pstrhttp_response *res);
 
 #ifdef __cplusplus
