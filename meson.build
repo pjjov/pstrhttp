@@ -90,6 +90,13 @@ endif
 install_headers(extra_headers, subdir: 'pstring/http')
 public_headers = files(['include/pstring/http.h'] + extra_headers)
 
+# One page per installed header, see docs/generate.sh
+install_man('docs/manual/pstring-http.3')
+foreach header : extra_headers
+    name = header.split('/')[-1].replace('.h', '')
+    install_man('docs/manual/pstring-http-' + name + '.3')
+endforeach
+
 # Dependencies from wraps don't install .pc files, and requiring one that
 # doesn't exist would make pkg-config fail.
 pkg_requires = []

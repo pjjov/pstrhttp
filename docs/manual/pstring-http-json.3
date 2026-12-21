@@ -1,0 +1,64 @@
+.TH "JSON BODIES THROUGH PSTRING\-SERDE." "3" "" "pstrhttp 0.1" "pstrhttp manual"
+.SH NAME
+JSON bodies through pstring\-serde. \- Installed when the library is built with the json option; link pstring\-serde as well.
+.SH SYNOPSIS
+.nf
+\fB#include <pstring/http/json.h>\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_json_body(pstrhttp_ctx_t *ctx, pserde_fn fn, void *value);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_json_send(
+    pstrhttp_ctx_t *ctx, int status, pserde_fn fn, const void *value
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_json_errors(pstrhttp_ctx_t *ctx);\fR
+.fi
+.SH DESCRIPTION
+.PP
+Installed when the library is built with the \fBjson\fR option; link
+\fBpstring\-serde\fR as well. The same \fBpserde_fn\fR that describes a struct
+loads it from a request and saves it into a response:
+.PP
+.RS 4
+.nf
+static int user_fields(pserde_t *s, void *value) {
+    struct user *u = value;
+    return pserde_pstring(s, "name", &u\->name)
+        || pserde_int_range(s, "age", 0, 200, &u\->age);
+}
+
+static int create_user(pstrhttp_ctx_t *ctx) {
+    struct user u = { 0 };
+    int rc = pstrhttp_json_body(ctx, user_fields, &u);
+    if (rc != PSTRHTTP_NEXT)
+        return rc; // 400 or 415, already described
+    ...
+    return pstrhttp_json_send(ctx, 201, user_fields, &u);
+}
+.fi
+.RE
+.SH REFERENCE
+.SS pstrhttp_json_body
+.PP
+Loads \fBvalue\fR from the buffered request body. Everything loaded is
+allocated from the exchange arena, so it lives until the end of the
+exchange and needs no \fBpserde_release\fR. Owned strings in \fBvalue\fR are
+freed when they are replaced; fields missing from the body are left as
+they were. On failure \fBvalue\fR is released.
+Returns \fBPSTRHTTP_NEXT\fR, or \fBPSTRHTTP_ERROR\fR after failing the exchange
+with 415 (not \fBapplication/json\fR) or 400 (with the message of the first
+error and its JSON Pointer, such as \fB/age: expected an integer\fR), or a
+negative errno code.
+.SS pstrhttp_json_send
+.PP
+Responds with \fBvalue\fR saved as JSON and \fBContent\-Type: application/json\fR. Returns \fBPSTRHTTP_END\fR, or a negative errno code.
+.SS pstrhttp_json_errors
+.PP
+ERROR hook that renders failures as \fB{"status": 404, "message": "..."}\fR.
+Attach it with \fBpstrhttp_use(node, PSTRHTTP_PHASE_ERROR, pstrhttp_json_errors)\fR.

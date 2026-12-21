@@ -1,0 +1,86 @@
+.TH "FASTCGI BACKEND, FOR RUNNING BEHIND A WEB SERVER." "3" "" "pstrhttp 0.1" "pstrhttp manual"
+.SH NAME
+FastCGI backend, for running behind a web server. \- Built in, without libfcgi, on the same event loop as the built\-in HTTP/1.1 server: exchanges can be suspended, responses streamed, and ioThreads and workers mean the same.
+.SH SYNOPSIS
+.nf
+\fB#include <pstring/http/fastcgi.h>\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_fastcgi_opt {
+    enum pstrhttp_backend backend;
+
+    const char *path;
+
+    int backlog;
+};\fR
+.fi
+.PP
+.nf
+\fBconst pstring_t *pstrhttp_fastcgi_param(
+    pstrhttp_ctx_t *ctx, const char *name
+);\fR
+.fi
+.SH DESCRIPTION
+.PP
+Built in, without libfcgi, on the same event loop as the built\-in
+HTTP/1.1 server: exchanges can be suspended, responses streamed, and
+\fBioThreads\fR and \fBworkers\fR mean the same. Never picked by
+\fBPSTRHTTP_BACKEND_AUTO\fR. Only the responder role exists, and a
+connection serves one request at a time, as web servers expect.
+.PP
+It listens on, in this order: the socket of \fBPSTRHTTP_OPT_SOCKET\fR, the
+UNIX socket \fBpath\fR, the socket the web server (or \fBspawn\-fcgi\fR) passed
+as standard input, if that is a listening socket, or \fBaddress\fR and
+\fBport\fR. Anyone who can connect can claim to be any client, so let only
+the web server: if \fBFCGI_WEB_SERVER_ADDRS\fR is set (IP addresses,
+separated by commas), TCP connections from others are closed.
+.PP
+What the web server says is trusted:
+.IP \(bu 2
+\fBREMOTE_ADDR\fR is the client address, \fBHTTPS\fR (not \fBoff\fR) or a
+\fBREQUEST_SCHEME\fR of \fBhttps\fR make the request secure.
+.IP \(bu 2
+The target is \fBREQUEST_URI\fR, or without it \fBSCRIPT_NAME\fR,
+\fBPATH_INFO\fR and \fBQUERY_STRING\fR. Routes see the full path, whatever
+part of it the web server maps to the application.
+.IP \(bu 2
+Headers come from \fBHTTP_*\fR, where \fB\-\fR and \fB_\fR can't be told apart:
+they are all \fB\-\fR here.
+.PP
+Server options:
+.IP \(bu 2
+TLS is the web server's: \fBpstrhttp_opt.tls\fR gives ENOTSUP, and so
+do WebSocket endpoints, which FastCGI can't carry.
+.IP \(bu 2
+\fBmaxHeaders\fR limits all variables, with 4 KiB on top for the ones
+that aren't headers; more get 431.
+.IP \(bu 2
+\fBmaxPerAddress\fR is ignored: connections are the web server's.
+.IP \(bu 2
+Streamed responses may be buffered by the web server; nginx doesn't
+if the response has \fBX\-Accel\-Buffering: no\fR, Apache with
+\fBflushpackets=on\fR.
+.SH REFERENCE
+.SS pstrhttp_fastcgi_opt
+.PP
+Options for \fBpstrhttp_opt.backendOptions\fR.
+.PP
+\fBMembers\fR
+.TP
+\fIbackend\fR
+Must be \fBPSTRHTTP_BACKEND_FASTCGI\fR.
+.TP
+\fIpath\fR
+Path of a UNIX socket to listen on, or NULL. Created with the
+permissions the umask leaves, replacing a socket nobody listens on
+anymore, and removed by \fBpstrhttp_close\fR. A leading \fB@\fR means the
+abstract namespace on Linux. \fBpstrhttp_port\fR returns 0.
+.TP
+\fIbacklog\fR
+Listen queue length of that socket, 0 for the default.
+.SS pstrhttp_fastcgi_param
+.PP
+Returns a variable sent by the web server, such as \fBDOCUMENT_ROOT\fR or
+\fBREMOTE_USER\fR, valid until the end of the exchange. Names are
+case\-sensitive. NULL if it wasn't sent, or with another backend.

@@ -135,10 +135,14 @@ pstrhttp_response_free(&res);
 
 ## Documentation
 
-The headers are the reference. Start with the overview at the top of
-[`http.h`](./include/pstring/http.h); each backend has its own header in
-[`include/pstring/http/`](./include/pstring/http), which tells how it
-differs. [AGENTS.md](./AGENTS.md) describes the code for contributors.
+- [HTTP server framework](./docs/reference/pstring-http.md), start here
+- [JSON bodies](./docs/reference/pstring-http-json.md)
+- [FastCGI backend](./docs/reference/pstring-http-fastcgi.md)
+- [libmicrohttpd backend](./docs/reference/pstring-http-microhttpd.md)
+
+The same pages are installed as manual pages (`man pstring-http`). They are
+generated from the headers in [`include/pstring/`](./include/pstring) with
+[nanodoc]. [AGENTS.md](./AGENTS.md) describes the code for contributors.
 
 ## License
 
@@ -147,4 +151,5 @@ Apache License 2.0. See the [LICENSE](./LICENSE) file.
 [allocator_t]: https://github.com/pjjov/allocator_t
 [cpolyfill]: https://github.com/pjjov/cpolyfill
 [libiter]: https://github.com/pjjov/libiter
+[nanodoc]: https://github.com/pjjov/nanodoc
 [pstring]: https://github.com/pjjov/pstring

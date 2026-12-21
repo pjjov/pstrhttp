@@ -1,0 +1,87 @@
+.TH "LIBMICROHTTPD BACKEND (LIBMICROHTTPD 1.0 OR LATER)." "3" "" "pstrhttp 0.1" "pstrhttp manual"
+.SH NAME
+libmicrohttpd backend (libmicrohttpd 1.0 or later). \- Installed only when the library is built with this backend.
+.SH SYNOPSIS
+.nf
+\fB#include <pstring/http/microhttpd.h>\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_microhttpd_opt {
+    enum pstrhttp_backend backend;
+
+    unsigned int flags;
+
+    const struct MHD_OptionItem *options;
+};\fR
+.fi
+.PP
+.nf
+\fBstruct MHD_Daemon *pstrhttp_microhttpd_daemon(pstrhttp_t *srv);\fR
+.fi
+.PP
+.nf
+\fBstruct MHD_Connection *pstrhttp_microhttpd_connection(
+    pstrhttp_ctx_t *ctx
+);\fR
+.fi
+.SH DESCRIPTION
+.PP
+Installed only when the library is built with this backend. Include
+\fB<microhttpd.h>\fR yourself to use the native handles.
+.PP
+How the server options map to the daemon:
+.IP \(bu 2
+The listening socket is bound by \fBpstrhttp_open\fR and the daemon
+starts in \fBpstrhttp_run\fR or \fBpstrhttp_start\fR, with its own polling
+thread, or a pool of \fBioThreads\fR threads. \fBpstrhttp_run\fR blocks the
+calling thread until \fBpstrhttp_stop\fR.
+.IP \(bu 2
+Without \fBaddress\fR, the server listens on every IPv4 address, or on
+IPv6 and IPv4 with \fBPSTRHTTP_OPT_IPV6\fR.
+.IP \(bu 2
+libmicrohttpd has one inactivity timeout: the longest of
+\fBheaderTimeoutMs\fR, \fBbodyTimeoutMs\fR and \fBidleTimeoutMs\fR, rounded up
+to seconds. The ones that aren't set count with their defaults, so
+a timeout below 60 seconds needs all three.
+.IP \(bu 2
+\fBmaxHeaders\fR sets the connection memory limit (\fBmaxHeaders\fR plus
+16 KiB, at least 32 KiB), which holds the request line, headers and
+buffers; larger requests get 431 (414 for a long target).
+.IP \(bu 2
+\fBmaxConnections\fR and \fBmaxPerAddress\fR are the daemon's connection
+limits.
+.IP \(bu 2
+TLS needs \fBcertFile\fR and \fBkeyFile\fR, and a libmicrohttpd built with
+TLS (ENOTSUP otherwise).
+.IP \(bu 2
+A request with a body that wasn't read (an error before the body
+stage) gets its response, then the connection is closed.
+.IP \(bu 2
+Stopping waits for parked exchanges to be resumed, since
+libmicrohttpd can't stop with suspended connections.
+.SH REFERENCE
+.SS pstrhttp_microhttpd_opt
+.PP
+Options for \fBpstrhttp_opt.backendOptions\fR.
+.PP
+\fBMembers\fR
+.TP
+\fIbackend\fR
+Must be \fBPSTRHTTP_BACKEND_MICROHTTPD\fR.
+.TP
+\fIflags\fR
+\fBMHD_FLAG\fR values added to the ones pstrhttp sets. Flags that
+conflict with the server options (\fBMHD_USE_THREAD_PER_CONNECTION\fR,
+\fBMHD_USE_NO_LISTEN_SOCKET\fR) make \fBpstrhttp_open\fR fail with
+EINVAL.
+.TP
+\fIoptions\fR
+Extra daemon options, ended by \fBMHD_OPTION_END\fR, or NULL.
+Applied after the ones derived from the server options.
+.SS pstrhttp_microhttpd_daemon
+.PP
+Returns the daemon of a running server, or NULL.
+.SS pstrhttp_microhttpd_connection
+.PP
+Returns the connection of an exchange, or NULL with another backend.

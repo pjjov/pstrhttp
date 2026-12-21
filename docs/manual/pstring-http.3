@@ -1,0 +1,1612 @@
+.TH "HTTP SERVER FRAMEWORK." "3" "" "pstrhttp 0.1" "pstrhttp manual"
+.SH NAME
+HTTP server framework. \- A server is a tree of nodes.
+.SH SYNOPSIS
+.nf
+\fB#include <pstring/http.h>\fR
+.fi
+.PP
+.nf
+\fBtypedef struct pstrhttp_t pstrhttp_t;\fR
+.fi
+.PP
+.nf
+\fBtypedef struct pstrhttp_node_t pstrhttp_node_t;\fR
+.fi
+.PP
+.nf
+\fBtypedef struct pstrhttp_ctx_t pstrhttp_ctx_t;\fR
+.fi
+.PP
+.nf
+\fBtypedef struct pstrhttp_stream_t pstrhttp_stream_t;\fR
+.fi
+.PP
+.nf
+\fBtypedef struct pstrhttp_ws_t pstrhttp_ws_t;\fR
+.fi
+.PP
+.nf
+\fBenum pstrhttp_method {
+    PSTRHTTP_GET = 1u << 0,
+    PSTRHTTP_HEAD = 1u << 1,
+    PSTRHTTP_POST = 1u << 2,
+    PSTRHTTP_PUT = 1u << 3,
+    PSTRHTTP_DELETE = 1u << 4,
+    PSTRHTTP_PATCH = 1u << 5,
+    PSTRHTTP_OPTIONS = 1u << 6,
+    PSTRHTTP_CONNECT = 1u << 7,
+    PSTRHTTP_TRACE = 1u << 8,
+    PSTRHTTP_OTHER = 1u << 15,
+    PSTRHTTP_ANY = 0xFFFFu,
+};\fR
+.fi
+.PP
+.nf
+\fBenum pstrhttp_result {
+    PSTRHTTP_NEXT = 0,
+    PSTRHTTP_END = 1,
+    PSTRHTTP_PENDING = 2,
+    PSTRHTTP_ERROR = 3,
+};\fR
+.fi
+.PP
+.nf
+\fBenum pstrhttp_phase {
+    PSTRHTTP_PHASE_BEFORE,
+    PSTRHTTP_PHASE_AFTER,
+    PSTRHTTP_PHASE_ERROR,
+};\fR
+.fi
+.PP
+.nf
+\fBenum pstrhttp_backend {
+    PSTRHTTP_BACKEND_AUTO = 0,
+    PSTRHTTP_BACKEND_MICROHTTPD,
+    PSTRHTTP_BACKEND_FASTCGI,
+    PSTRHTTP_BACKEND_HTTP1,
+};\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_has_backend(enum pstrhttp_backend backend);\fR
+.fi
+.PP
+.nf
+\fBenum pstrhttp_opt_flags {
+    PSTRHTTP_OPT_SOCKET = 1u << 0,
+    PSTRHTTP_OPT_IPV6 = 1u << 1,
+    PSTRHTTP_OPT_TRUST_PROXY = 1u << 2,
+};\fR
+.fi
+.PP
+.nf
+\fBenum pstrhttp_log_level {
+    PSTRHTTP_LOG_DEBUG,
+    PSTRHTTP_LOG_INFO,
+    PSTRHTTP_LOG_WARN,
+    PSTRHTTP_LOG_ERROR,
+};\fR
+.fi
+.PP
+.nf
+\fBtypedef int(pstrhttp_fn)(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBtypedef int(pstrhttp_init_fn)(pstrhttp_node_t *node, void *user);\fR
+.fi
+.PP
+.nf
+\fBtypedef void(pstrhttp_free_fn)(void *value);\fR
+.fi
+.PP
+.nf
+\fBtypedef void(pstrhttp_log_fn)(void *user, int level, const char *message);\fR
+.fi
+.PP
+.nf
+\fBtypedef int(pstrhttp_data_fn)(
+    pstrhttp_ctx_t *ctx, const char *data, size_t length
+);\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_part {
+    const pstring_t *name;
+    const pstring_t *filename;
+    const pstring_t *contentType;
+};\fR
+.fi
+.PP
+.nf
+\fBtypedef int(pstrhttp_part_fn)(
+    pstrhttp_ctx_t *ctx,
+    const struct pstrhttp_part *part,
+    const char *data,
+    size_t length
+);\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_limits {
+    size_t maxBody;
+    size_t maxHeaders;
+    size_t maxConnections;
+    size_t maxPerAddress;
+    size_t maxWsMessage;
+    unsigned headerTimeoutMs;
+    unsigned bodyTimeoutMs;
+    unsigned idleTimeoutMs;
+};\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_tls {
+    const char *certFile;
+    const char *keyFile;
+    const char *keyPassword;
+};\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_opt {
+    enum pstrhttp_backend backend;
+    unsigned flags;
+
+    const char *address;
+    int port;
+    int socket;
+
+    unsigned ioThreads;
+    unsigned workers;
+
+    struct pstrhttp_limits limits;
+    struct pstrhttp_tls tls;
+
+    pstrhttp_init_fn *init;
+    void *user;
+
+    pstrhttp_log_fn *log;
+    void *logUser;
+
+    allocator_t *allocator;
+
+    const void *backendOptions;
+};\fR
+.fi
+.PP
+.nf
+\fBpstrhttp_t *pstrhttp_open(const struct pstrhttp_opt *options);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_run(pstrhttp_t *srv);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_start(pstrhttp_t *srv);\fR
+.fi
+.PP
+.nf
+\fBvoid pstrhttp_stop(pstrhttp_t *srv, unsigned timeoutMs);\fR
+.fi
+.PP
+.nf
+\fBvoid pstrhttp_close(pstrhttp_t *srv);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_port(const pstrhttp_t *srv);\fR
+.fi
+.PP
+.nf
+\fBpstrhttp_node_t *pstrhttp_root(pstrhttp_t *srv);\fR
+.fi
+.PP
+.nf
+\fBpstrhttp_node_t *pstrhttp_group(
+    pstrhttp_node_t *parent, const char *prefix
+);\fR
+.fi
+.PP
+.nf
+\fBpstrhttp_node_t *pstrhttp_mount(
+    pstrhttp_node_t *parent,
+    const char *prefix,
+    pstrhttp_init_fn *init,
+    void *user
+);\fR
+.fi
+.PP
+.nf
+\fBpstrhttp_node_t *pstrhttp_route(
+    pstrhttp_node_t *parent,
+    unsigned methods,
+    const char *path,
+    pstrhttp_fn *handler
+);\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_route_def {
+    unsigned methods;
+    const char *path;
+    pstrhttp_fn *handler;
+    const char *name;
+};\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_routes(
+    pstrhttp_node_t *parent, const struct pstrhttp_route_def *defs
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_name(pstrhttp_node_t *node, const char *name);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_use(
+    pstrhttp_node_t *node, enum pstrhttp_phase phase, pstrhttp_fn *hook
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_body_limit(pstrhttp_node_t *node, size_t limit);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_body_stream(
+    pstrhttp_node_t *route, pstrhttp_data_fn *fn, size_t limit
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_body_multipart(
+    pstrhttp_node_t *route, pstrhttp_part_fn *fn, size_t limit
+);\fR
+.fi
+.PP
+.nf
+\fBenum pstrhttp_file_flags {
+    PSTRHTTP_FILE_INDEX = 1u << 0,
+    PSTRHTTP_FILE_DOTFILES = 1u << 1,
+    PSTRHTTP_FILE_SYMLINKS = 1u << 2,
+    PSTRHTTP_FILE_DOWNLOAD = 1u << 3,
+    PSTRHTTP_FILE_IMMUTABLE = 1u << 4,
+};\fR
+.fi
+.PP
+.nf
+\fBpstrhttp_node_t *pstrhttp_static(
+    pstrhttp_node_t *parent, const char *prefix, const char *dir, unsigned flags
+);\fR
+.fi
+.PP
+.nf
+\fBtypedef struct pstrhttp_key_t {
+    const char *name;
+} pstrhttp_key_t;\fR
+.fi
+.PP
+.nf
+\fB#define PSTRHTTP_KEY(storage, ident, name)\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_set(
+    pstrhttp_node_t *node,
+    const pstrhttp_key_t *key,
+    void *value,
+    pstrhttp_free_fn *free
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_require(pstrhttp_node_t *node, const pstrhttp_key_t *key);\fR
+.fi
+.PP
+.nf
+\fBvoid *pstrhttp_lookup(
+    const pstrhttp_node_t *node, const pstrhttp_key_t *key
+);\fR
+.fi
+.PP
+.nf
+\fBvoid *pstrhttp_get(pstrhttp_ctx_t *ctx, const pstrhttp_key_t *key);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_ctx_set(
+    pstrhttp_ctx_t *ctx, const pstrhttp_key_t *key, void *value
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_defer(
+    pstrhttp_ctx_t *ctx, pstrhttp_free_fn *fn, void *value
+);\fR
+.fi
+.PP
+.nf
+\fBpstrhttp_t *pstrhttp_server(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBconst pstrhttp_node_t *pstrhttp_route_of(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBconst char *pstrhttp_route_name(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBallocator_t *pstrhttp_arena(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBconst pstring_t *pstrhttp_request_id(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBvoid pstrhttp_log(
+    pstrhttp_ctx_t *ctx, int level, const char *format, ...
+);\fR
+.fi
+.PP
+.nf
+\fBunsigned pstrhttp_method(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBconst pstring_t *pstrhttp_method_name(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBconst pstring_t *pstrhttp_url(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBconst pstring_t *pstrhttp_path(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBconst pstring_t *pstrhttp_remote_addr(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_is_secure(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBconst pstring_t *pstrhttp_param(pstrhttp_ctx_t *ctx, const char *name);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_param_int(
+    pstrhttp_ctx_t *ctx, const char *name, int64_t *out
+);\fR
+.fi
+.PP
+.nf
+\fBconst pstring_t *pstrhttp_query(
+    pstrhttp_ctx_t *ctx, const char *name, size_t index
+);\fR
+.fi
+.PP
+.nf
+\fBconst pstring_t *pstrhttp_header(
+    pstrhttp_ctx_t *ctx, const char *name, size_t index
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_header_each(
+    pstrhttp_ctx_t *ctx,
+    int (*fn)(const pstring_t *name, const pstring_t *value, void *user),
+    void *user
+);\fR
+.fi
+.PP
+.nf
+\fBconst pstring_t *pstrhttp_cookie(
+    pstrhttp_ctx_t *ctx, const char *name
+);\fR
+.fi
+.PP
+.nf
+\fBconst pstring_t *pstrhttp_body(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBconst pstring_t *pstrhttp_bearer(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_aborted(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBvoid pstrhttp_status(pstrhttp_ctx_t *ctx, int status);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_get_status(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_set_header(
+    pstrhttp_ctx_t *ctx, const char *name, const char *value
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_add_header(
+    pstrhttp_ctx_t *ctx, const char *name, const char *value
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_remove_header(pstrhttp_ctx_t *ctx, const char *name);\fR
+.fi
+.PP
+.nf
+\fBpstring_t *pstrhttp_res_body(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_send(
+    pstrhttp_ctx_t *ctx,
+    int status,
+    const char *type,
+    const char *data,
+    size_t length
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_redirect(
+    pstrhttp_ctx_t *ctx, int status, const char *location
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_send_file(
+    pstrhttp_ctx_t *ctx, const char *path, unsigned flags
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_send_fd(
+    pstrhttp_ctx_t *ctx,
+    int fd,
+    int64_t offset,
+    int64_t length,
+    const char *type
+);\fR
+.fi
+.PP
+.nf
+\fBenum pstrhttp_cookie_flags {
+    PSTRHTTP_COOKIE_SECURE = 1u << 0,
+    PSTRHTTP_COOKIE_HTTPONLY = 1u << 1,
+    PSTRHTTP_COOKIE_LAX = 1u << 2,
+    PSTRHTTP_COOKIE_STRICT = 1u << 3,
+    PSTRHTTP_COOKIE_NONE = 1u << 4,
+};\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_cookie {
+    const char *name;
+    const char *value;
+    const char *path;
+    const char *domain;
+    int64_t maxAge;
+    unsigned flags;
+};\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_set_cookie(
+    pstrhttp_ctx_t *ctx, const struct pstrhttp_cookie *cookie
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_throw(
+    pstrhttp_ctx_t *ctx, int status, const char *format, ...
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_error(
+    pstrhttp_ctx_t *ctx, const pstring_t **message, int *errnum
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_suspend(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBvoid pstrhttp_resume(pstrhttp_ctx_t *ctx, int result);\fR
+.fi
+.PP
+.nf
+\fBpstrhttp_stream_t *pstrhttp_stream(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_stream_write(
+    pstrhttp_stream_t *stream, const char *data, size_t length
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_stream_event(
+    pstrhttp_stream_t *stream,
+    const char *event,
+    const char *id,
+    const char *data
+);\fR
+.fi
+.PP
+.nf
+\fBvoid pstrhttp_stream_notify(
+    pstrhttp_stream_t *stream,
+    void (*fn)(pstrhttp_stream_t *, void *),
+    void *user
+);\fR
+.fi
+.PP
+.nf
+\fBvoid pstrhttp_stream_end(pstrhttp_stream_t *stream);\fR
+.fi
+.PP
+.nf
+\fBenum pstrhttp_ws_type {
+    PSTRHTTP_WS_TEXT = 1,
+    PSTRHTTP_WS_BINARY = 2,
+};\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_ws_vt {
+    int (*open)(pstrhttp_ws_t *ws, pstrhttp_ctx_t *ctx);
+
+    int (*message)(
+        pstrhttp_ws_t *ws,
+        enum pstrhttp_ws_type type,
+        const char *data,
+        size_t length
+    );
+
+    void (*close)(pstrhttp_ws_t *ws, int code, const pstring_t *reason);
+};\fR
+.fi
+.PP
+.nf
+\fBpstrhttp_node_t *pstrhttp_ws(
+    pstrhttp_node_t *parent, const char *path, const struct pstrhttp_ws_vt *vt
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_ws_send(
+    pstrhttp_ws_t *ws,
+    enum pstrhttp_ws_type type,
+    const char *data,
+    size_t length
+);\fR
+.fi
+.PP
+.nf
+\fBvoid pstrhttp_ws_close(
+    pstrhttp_ws_t *ws, int code, const char *reason
+);\fR
+.fi
+.PP
+.nf
+\fBvoid *pstrhttp_ws_data(pstrhttp_ws_t *ws);
+void pstrhttp_ws_set_data(pstrhttp_ws_t *ws, void *data);\fR
+.fi
+.PP
+.nf
+\fBvoid *pstrhttp_ws_get(pstrhttp_ws_t *ws, const pstrhttp_key_t *key);\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_cors {
+    const char *const *origins;
+    unsigned methods;
+    const char *headers;
+    const char *exposeHeaders;
+    unsigned maxAge;
+    int credentials;
+};\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_use_cors(
+    pstrhttp_node_t *node, const struct pstrhttp_cors *options
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_use_security_headers(
+    pstrhttp_node_t *node, const char *csp
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_use_rate_limit(
+    pstrhttp_node_t *node, unsigned requests, unsigned windowMs
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_secure_equal(const pstring_t *a, const pstring_t *b);\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_header {
+    const char *name;
+    const char *value;
+};\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_request {
+    const char *method;
+    const char *url;
+    const struct pstrhttp_header *headers;
+    size_t headerCount;
+    const char *body;
+    size_t bodyLength;
+    const char *remoteAddr;
+};\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_response {
+    int status;
+    pstring_t headers;
+    pstring_t body;
+};\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_dispatch(
+    pstrhttp_t *srv,
+    const struct pstrhttp_request *req,
+    struct pstrhttp_response *out
+);\fR
+.fi
+.PP
+.nf
+\fBconst char *pstrhttp_response_header(
+    const struct pstrhttp_response *res, const char *name, size_t *length
+);\fR
+.fi
+.PP
+.nf
+\fBvoid pstrhttp_response_free(struct pstrhttp_response *res);\fR
+.fi
+.SH DESCRIPTION
+.PP
+A server is a tree of nodes. The root node is created with the server,
+groups add a path prefix, and routes are the leaves that handle requests.
+Hooks and keyed values can be attached to any node and apply to all of
+its descendants.
+.PP
+The tree is built once, inside the initialization callback passed to
+\fBpstrhttp_open\fR, and is read\-only afterwards. Routing tables and value
+lookups are compiled when the callback returns, so requests never take
+a lock to read them.
+.PP
+Builder functions use sticky errors: the first failure is recorded in
+the server, later builder calls do nothing, and \fBpstrhttp_open\fR fails
+with that error. Their return values don't need to be checked.
+.PP
+Every request is processed through a context (\fBpstrhttp_ctx_t\fR), which
+holds the request, the response under construction, per\-request values
+and an arena allocator. The context is used by one thread at a time
+and stays valid until the response is sent.
+.PP
+Pipeline of a request matched to a route:
+.IP 1. 4
+BEFORE hooks, from the root down to the route
+.IP 2. 4
+the request body is read
+.IP 3. 4
+the route handler
+.IP 4. 4
+AFTER hooks, from the route up to the root
+.PP
+If a step fails, ERROR hooks run from the failing node up to the root,
+then the AFTER hooks run. ERROR and AFTER hooks only run on the nodes
+whose BEFORE hooks ran: when a BEFORE hook of a group fails or returns
+\fBPSTRHTTP_END\fR, the hooks of the nodes below it are skipped. If an
+AFTER hook fails, ERROR hooks run from its node up, then the remaining
+AFTER hooks; a second failure is rendered without ERROR hooks.
+.PP
+Hooks on the root also run for requests that match no route
+(\fBpstrhttp_route_of\fR returns NULL), so CORS preflights, logging and
+custom 404 pages work. Unmatched requests fail with 404, or 405 with
+an \fBAllow\fR header, and invalid ones with 400, after the root's BEFORE
+hooks.
+.PP
+Unless stated otherwise, functions return \fB0\fR on success or a positive
+errno code on failure, and strings returned by accessors are slices
+valid until the end of the exchange.
+.SH REFERENCE
+.SS pstrhttp_t
+.PP
+Server, see \fBpstrhttp_open\fR.
+.SS pstrhttp_node_t
+.PP
+Node of the tree: the root, a group or a route.
+.SS pstrhttp_ctx_t
+.PP
+Context of one HTTP exchange.
+.SS pstrhttp_stream_t
+.PP
+Streamed response, see \fBpstrhttp_stream\fR.
+.SS pstrhttp_ws_t
+.PP
+WebSocket connection, see \fBpstrhttp_ws\fR.
+.SH CONSTANTS
+.SS pstrhttp_method
+.PP
+Request methods. Values are bits, so a route can accept several.
+.PP
+\fBValues\fR
+.TP
+\fIPSTRHTTP_OTHER\fR
+Any method not listed above, see \fBpstrhttp_method_name\fR.
+.SS pstrhttp_result
+.PP
+Results returned by handlers and hooks.
+A negative errno code (\fB\-ENOMEM\fR) is also an error result, answered
+with status 500 unless an ERROR hook handles it.
+.PP
+\fBValues\fR
+.TP
+\fIPSTRHTTP_NEXT\fR
+Continue with the next step of the pipeline.
+.TP
+\fIPSTRHTTP_END\fR
+Skip the remaining BEFORE hooks and the handler. AFTER hooks run.
+In an ERROR hook: the error is handled, skip the other ERROR hooks.
+.TP
+\fIPSTRHTTP_PENDING\fR
+The exchange was suspended with \fBpstrhttp_suspend\fR.
+.TP
+\fIPSTRHTTP_ERROR\fR
+The exchange failed, see \fBpstrhttp_throw\fR.
+.SS pstrhttp_phase
+.PP
+Points of the pipeline where hooks are attached.
+.PP
+\fBValues\fR
+.TP
+\fIPSTRHTTP_PHASE_BEFORE\fR
+Guards, authentication, validation
+.TP
+\fIPSTRHTTP_PHASE_AFTER\fR
+Response headers, transformation, access logs
+.TP
+\fIPSTRHTTP_PHASE_ERROR\fR
+Error responses (NestJS exception filters)
+.SS pstrhttp_backend
+.PP
+HTTP backend implementations.
+.PP
+\fBValues\fR
+.TP
+\fIPSTRHTTP_BACKEND_AUTO\fR
+The built\-in HTTP/1.1 server, or libmicrohttpd if TLS is enabled
+(see \fBstruct pstrhttp_tls\fR) or the former wasn't built. Never
+FastCGI.
+.TP
+\fIPSTRHTTP_BACKEND_MICROHTTPD\fR
+libmicrohttpd, \fBpstring/http/microhttpd.h\fR
+.TP
+\fIPSTRHTTP_BACKEND_FASTCGI\fR
+FastCGI, \fBpstring/http/fastcgi.h\fR
+.TP
+\fIPSTRHTTP_BACKEND_HTTP1\fR
+Built\-in HTTP/1.1 server, without TLS
+.SS pstrhttp_has_backend
+.PP
+Returns non\-zero if \fBbackend\fR was built into this library.
+.SS pstrhttp_opt_flags
+.PP
+Flags for \fBstruct pstrhttp_opt\fR.
+.PP
+\fBValues\fR
+.TP
+\fIPSTRHTTP_OPT_SOCKET\fR
+Use \fBsocket\fR as the listening socket, instead of \fBaddress\fR/\fBport\fR.
+.TP
+\fIPSTRHTTP_OPT_IPV6\fR
+Listen on IPv6 (dual stack where supported).
+.TP
+\fIPSTRHTTP_OPT_TRUST_PROXY\fR
+Take the client address and scheme from the last element of the
+last \fBForwarded\fR header, or without one from the last entries of
+\fBX\-Forwarded\-For\fR and \fBX\-Forwarded\-Proto\fR: the ones the nearest
+proxy added. Values that aren't IP addresses (or \fBhttp\fR/\fBhttps\fR)
+are ignored. Only enable behind a reverse proxy you control, which
+must add or replace these headers.
+.SS pstrhttp_log_level
+.PP
+Log levels for \fBpstrhttp_log_fn\fR.
+.SH CALLBACKS
+.SS pstrhttp_fn
+.PP
+Route handler and hook.
+Returns a \fBpstrhttp_result\fR or a negative errno code.
+.SS pstrhttp_init_fn
+.PP
+Initialization callback. Builds the tree under \fBnode\fR.
+Returns \fB0\fR, or an errno code to make \fBpstrhttp_open\fR fail.
+.SS pstrhttp_free_fn
+.PP
+Destructor for values given to \fBpstrhttp_set\fR and \fBpstrhttp_defer\fR.
+.SS pstrhttp_log_fn
+.PP
+Log sink. Called from any thread.
+.SS pstrhttp_data_fn
+.PP
+Receives a streamed request body in chunks.
+Called with \fBlength == 0\fR once the body is complete, before the handler.
+Returns \fB0\fR, or an errno code to fail the exchange.
+Body callbacks run on the thread reading the request, an I/O thread
+even with \fBworkers\fR, so they must not block.
+.SS pstrhttp_part
+.PP
+One part of a \fBmultipart/form\-data\fR body.
+.PP
+\fBMembers\fR
+.TP
+\fIname\fR
+Form field name
+.TP
+\fIfilename\fR
+File name, or NULL for plain fields
+.TP
+\fIcontentType\fR
+Content type, or NULL
+.SS pstrhttp_part_fn
+.PP
+Receives a \fBmultipart/form\-data\fR body in chunks.
+For each part, called with its data in chunks of any size
+(\fBlength > 0\fR), then once with \fBlength == 0\fR; \fBpart\fR and its strings
+stay valid until that call returns. After the last part, called with
+\fBpart == NULL\fR, before the handler. Returns \fB0\fR, or an errno code to
+fail the exchange. Runs on an I/O thread, like \fBpstrhttp_data_fn\fR.
+.SH SERVER
+.SS pstrhttp_limits
+.PP
+Resource limits. Zero means the library default. Timeouts are the ones
+of the built\-in servers; they also refuse requests with more than
+128 header fields (431).
+.PP
+\fBMembers\fR
+.TP
+\fImaxBody\fR
+Bytes of a buffered request body (1 MiB)
+.TP
+\fImaxHeaders\fR
+Bytes of the request line and headers (16 KiB)
+.TP
+\fImaxConnections\fR
+Simultaneous connections
+.TP
+\fImaxPerAddress\fR
+Simultaneous connections from one address
+.TP
+\fImaxWsMessage\fR
+Bytes of one WebSocket message, either
+way (1 MiB)
+.TP
+\fIheaderTimeoutMs\fR
+Time to receive the request headers (30 s)
+.TP
+\fIbodyTimeoutMs\fR
+Time between two body chunks (60 s)
+.TP
+\fIidleTimeoutMs\fR
+Keep\-alive time between requests, and
+WebSocket silence: a ping after half,
+dropped after all of it (60 s)
+.SS pstrhttp_tls
+.PP
+TLS settings. TLS is enabled when \fBcertFile\fR is set. Only
+libmicrohttpd has it, which \fBPSTRHTTP_BACKEND_AUTO\fR then selects; with
+another backend, or without libmicrohttpd, \fBpstrhttp_open\fR fails with
+ENOTSUP. The alternative is a reverse proxy, with
+\fBPSTRHTTP_OPT_TRUST_PROXY\fR.
+.PP
+\fBMembers\fR
+.TP
+\fIcertFile\fR
+PEM certificate chain
+.TP
+\fIkeyFile\fR
+PEM private key
+.TP
+\fIkeyPassword\fR
+Private key password, or NULL
+.SS pstrhttp_opt
+.PP
+Server creation options. Zero\-initialize, then set what you need.
+.PP
+\fBMembers\fR
+.TP
+\fIflags\fR
+\fBpstrhttp_opt_flags\fR
+.TP
+\fIaddress\fR
+Address to bind, NULL for all interfaces
+.TP
+\fIport\fR
+Port to bind, 0 for an ephemeral port
+.TP
+\fIsocket\fR
+Listening socket, used with \fBPSTRHTTP_OPT_SOCKET\fR. It stays the
+caller's: \fBpstrhttp_close\fR doesn't close it.
+.TP
+\fIioThreads\fR
+Threads doing network I/O. 0 lets the backend decide.
+.TP
+\fIworkers\fR
+Threads running hooks and handlers. 0 runs them on the I/O
+threads, which suits steps that never block. Otherwise each run of
+steps moves to a worker and back, and request bodies and
+responses stay on the I/O threads. Needs a backend that can
+suspend exchanges (ENOTSUP otherwise).
+.TP
+\fIinit\fR
+Builds the tree. Required.
+.TP
+\fIlog\fR
+Log sink, or NULL to discard. Initialization errors are reported
+here with a description of the failing builder call.
+.TP
+\fIallocator\fR
+Allocator for the server. Must be thread\-safe. NULL for default.
+.TP
+\fIbackendOptions\fR
+Backend\-specific options, or NULL. Each backend header defines a
+struct whose first member is the \fBenum pstrhttp_backend\fR it is
+for. With \fBPSTRHTTP_BACKEND_AUTO\fR that member selects the backend,
+otherwise \fBpstrhttp_open\fR fails with EINVAL if they differ.
+.SS pstrhttp_open
+.PP
+Creates a server, runs the initialization callback, compiles the
+routes and binds the listening socket. No connections are accepted
+until \fBpstrhttp_run\fR or \fBpstrhttp_start\fR.
+Returns NULL and sets errno on failure.
+.PP
+\fBErrors\fR
+.PP
+EINVAL, ENOMEM, EADDRINUSE, ENOTSUP, and errors from \fBinit\fR.
+.SS pstrhttp_run
+.PP
+Serves requests on the calling thread until \fBpstrhttp_stop\fR.
+.SS pstrhttp_start
+.PP
+Serves requests on background threads and returns immediately.
+.SS pstrhttp_stop
+.PP
+Stops accepting connections and lets exchanges in progress finish for
+up to \fBtimeoutMs\fR, then cancels the rest: suspended exchanges are
+aborted (\fBpstrhttp_aborted\fR) and their connections closed without a
+response. Steps that are running can't be interrupted; they are
+aborted too and waited for. Streamed responses still going are closed
+(see \fBpstrhttp_stream_notify\fR). Doesn't wait: \fBpstrhttp_run\fR returns, or
+\fBpstrhttp_close\fR waits, until shutdown is complete. Calling it again
+can shorten the timeout, never lengthen it.
+Callable from any thread and from a signal handler.
+.SS pstrhttp_close
+.PP
+Stops the server if needed and waits for it, calls the destructors of
+attached values and frees the server. Without an earlier
+\fBpstrhttp_stop\fR it stops with a timeout of 0. Cancelled exchanges
+still get their \fBpstrhttp_resume\fR, and streams their
+\fBpstrhttp_stream_end\fR, so this also waits for those: don't call them
+from a thread that waits for \fBpstrhttp_close\fR to return.
+.SS pstrhttp_port
+.PP
+Returns the bound port, useful with \fBport == 0\fR.
+.SS pstrhttp_root
+.PP
+Returns the root node. After initialization the tree can't be changed,
+but values can still be read with \fBpstrhttp_lookup\fR.
+.SH BUILDING THE TREE (INITIALIZATION ONLY)
+.SS Path syntax
+.PP
+Paths of groups and routes follow these rules:
+.IP \(bu 2
+Prefixes and paths are joined with \fB/\fR; leading, trailing and
+repeated slashes don't matter (\fB"/api/"\fR + \fB"users"\fR = \fB/api/users\fR).
+.IP \(bu 2
+\fB/users/:id\fR captures one segment as parameter \fBid\fR.
+.IP \(bu 2
+\fB/files/\fR \fB*path\fR captures the rest of the path, possibly empty, as
+parameter \fBpath\fR. It is only allowed at the end of a route path.
+.IP \(bu 2
+Patterns match decoded paths, so they can't contain \fB%\fR, \fB?\fR, \fB#\fR,
+control characters, or \fB.\fR and \fB..\fR segments.
+.PP
+Static segments win over parameters, and parameters over \fB*\fR captures;
+if the rest of the path doesn't match, the next option is tried.
+Two routes that can match the same path with the same method make
+initialization fail, as does a parameter name used twice in one path.
+.PP
+Request paths are percent\-decoded, repeated slashes and \fB.\fR segments
+are removed, \fB..\fR segments are resolved and the trailing slash is
+dropped before matching. Paths with \fB..\fR above the root, invalid
+escapes, encoded NUL or encoded \fB/\fR are rejected with 400.
+.SS pstrhttp_group
+.PP
+Adds a group of routes under \fBprefix\fR (may be "" or NULL).
+.SS pstrhttp_mount
+.PP
+Adds a group under \fBprefix\fR and runs \fBinit\fR on it.
+This is the unit of reuse that other frameworks call a module.
+.SS pstrhttp_route
+.PP
+Adds a route that handles \fBmethods\fR (a \fBpstrhttp_method\fR mask) at
+\fBpath\fR. A GET route also answers HEAD, unless a HEAD route exists.
+.SS pstrhttp_route_def
+.PP
+Route definition for \fBpstrhttp_routes\fR.
+.PP
+\fBMembers\fR
+.TP
+\fIname\fR
+Optional, see \fBpstrhttp_name\fR
+.SS pstrhttp_routes
+.PP
+Adds every route of a table that ends with a zeroed entry.
+.SS pstrhttp_name
+.PP
+Names a node, for logs, errors and \fBpstrhttp_route_name\fR.
+.SS pstrhttp_use
+.PP
+Attaches a hook to a node, applying to it and all its descendants.
+Hooks of one node and phase run in the order they were added.
+.SS pstrhttp_body_limit
+.PP
+Sets the largest buffered request body for \fBnode\fR and its descendants.
+0 rejects any request with a body (413).
+.SS pstrhttp_body_stream
+.PP
+Makes a route stream its request body to \fBfn\fR instead of buffering it,
+up to \fBlimit\fR bytes in total.
+.SS pstrhttp_body_multipart
+.PP
+Makes a route parse \fBmultipart/form\-data\fR bodies into \fBfn\fR, up to
+\fBlimit\fR bytes in total. Other content types are rejected (415), and
+malformed bodies or boundaries with 400. Part headers are limited to
+8 KiB; only \fBContent\-Disposition\fR and \fBContent\-Type\fR are kept.
+.SS pstrhttp_file_flags
+.PP
+Flags for \fBpstrhttp_static\fR and \fBpstrhttp_send_file\fR.
+.PP
+\fBValues\fR
+.TP
+\fIPSTRHTTP_FILE_INDEX\fR
+Serve \fBindex.html\fR for directories
+.TP
+\fIPSTRHTTP_FILE_DOTFILES\fR
+Allow names starting with \fB.\fR
+.TP
+\fIPSTRHTTP_FILE_SYMLINKS\fR
+Follow symlinks leaving \fBdir\fR
+.TP
+\fIPSTRHTTP_FILE_DOWNLOAD\fR
+Add \fBContent\-Disposition\fR
+.TP
+\fIPSTRHTTP_FILE_IMMUTABLE\fR
+Long\-lived \fBCache\-Control\fR
+.SS pstrhttp_static
+.PP
+Serves files from \fBdir\fR under \fBprefix\fR for GET and HEAD, like
+\fBpstrhttp_send_file\fR. Requests can't reach files outside of \fBdir\fR:
+paths are normalized before routing, names starting with \fB.\fR are 404
+unless \fBPSTRHTTP_FILE_DOTFILES\fR, \fB\e\fR and \fB:\fR are refused, and unless
+\fBPSTRHTTP_FILE_SYMLINKS\fR a symlink may only lead to a file inside
+\fBdir\fR. A directory is 404, or with \fBPSTRHTTP_FILE_INDEX\fR serves its
+\fBindex.html\fR, after a 301 to the URL ending in \fB/\fR. A relative \fBdir\fR
+is resolved against the working directory at each request. Missing
+and unreadable files are both 404. The node's hooks run as for a
+route, and with \fBworkers\fR files are opened on a worker.
+.SH KEYED VALUES (CONFIGURATION, DECORATORS AND DEPENDENCIES)
+.SS pstrhttp_key_t
+.PP
+A key is identified by its address, so keys from different libraries
+never collide and a misspelled key doesn't compile. The name is only
+used in error messages.
+.SS PSTRHTTP_KEY
+.PP
+Defines a key: \fBPSTRHTTP_KEY(static, DB_KEY, "db");\fR
+.SS pstrhttp_set
+.PP
+Attaches a value to a node and its descendants, replacing a value set
+on the same node (whose \fBfree\fR is called). \fBfree\fR (may be NULL) is
+called on it by \fBpstrhttp_close\fR, or right away if this call fails, so
+ownership always passes to the server. Values are shared by all
+threads, so they must be thread\-safe or read\-only. Initialization only.
+.SS pstrhttp_require
+.PP
+Declares that requests reaching \fBnode\fR use \fBkey\fR. Initialization fails
+if a route under \fBnode\fR can't resolve it, so \fBpstrhttp_get\fR never
+returns NULL for it at runtime.
+.SS pstrhttp_lookup
+.PP
+Finds a value, searching from \fBnode\fR up to the root. NULL if unset.
+.SS pstrhttp_get
+.PP
+Finds a value, searching the per\-request values first, then from the
+matched route (or the root) up to the root. NULL if unset.
+.SS pstrhttp_ctx_set
+.PP
+Sets a per\-request value, such as the user found by a guard.
+.SS pstrhttp_defer
+.PP
+Calls \fBfn(value)\fR when the exchange ends, whatever way it ends: the
+response was sent (or handed to the backend's library), the client left
+in the middle of the body, or shutdown cancelled it. Hooks don't run in
+the last two cases, so this is the place to close files, remove
+temporary ones and release locks.
+.PP
+Callable from hooks, handlers and body callbacks, any number of times;
+the last value added is released first. Values in the arena and those of
+\fBpstrhttp_get\fR are still valid then, and if \fBvalue\fR refers to \fBctx\fR,
+\fBpstrhttp_aborted\fR tells whether the exchange was cut short. A response
+can't be changed anymore.
+.PP
+\fBfn\fR runs on the thread that ends the exchange: an I/O thread, which it
+must not block, or the caller of \fBpstrhttp_stream_end\fR or (after a
+cancellation) \fBpstrhttp_resume\fR. A WebSocket handshake ends after the
+\fBopen\fR callback. If this call fails, \fBfn\fR is called right away, so
+ownership always passes to the server.
+.PP
+\fBErrors\fR
+.PP
+EINVAL, ENOMEM.
+.SH CONTEXT
+.SS pstrhttp_server
+.PP
+Returns the server that runs the exchange.
+.SS pstrhttp_route_of
+.PP
+Returns the matched route, or NULL if none matched.
+.SS pstrhttp_route_name
+.PP
+Returns the name of the matched route, or NULL.
+.SS pstrhttp_arena
+.PP
+Returns an arena allocator that is cleared after the exchange.
+.SS pstrhttp_request_id
+.PP
+Returns a unique ID of the exchange. An \fBX\-Request\-Id\fR header of up
+to 64 characters from \fB[A\-Za\-z0\-9._:\-]\fR is used when present, otherwise
+16 hex digits are generated.
+.SS pstrhttp_log
+.PP
+Writes to the server log, prefixed with the request ID.
+.SH REQUEST
+.SS pstrhttp_method
+.PP
+Returns the method as a \fBpstrhttp_method\fR bit.
+.SS pstrhttp_method_name
+.PP
+Returns the method as sent by the client.
+.SS pstrhttp_url
+.PP
+Returns the request target as sent by the client.
+.SS pstrhttp_path
+.PP
+Returns the decoded and normalized path used for routing.
+.SS pstrhttp_remote_addr
+.PP
+Returns the client address, as text (see \fBPSTRHTTP_OPT_TRUST_PROXY\fR).
+.SS pstrhttp_is_secure
+.PP
+Returns non\-zero if the connection uses TLS, or with
+\fBPSTRHTTP_OPT_TRUST_PROXY\fR, if the proxy says the request did.
+.SS pstrhttp_param
+.PP
+Returns a path parameter, or NULL.
+.SS pstrhttp_param_int
+.PP
+Parses a path parameter as a decimal integer. \fBout\fR is only written
+on success.
+.PP
+\fBErrors\fR
+.PP
+ENOENT (missing), EINVAL (not an integer), ERANGE.
+.SS pstrhttp_query
+.PP
+Returns the \fBindex\fR\-th value of a query parameter, or NULL.
+Parameters can repeat: \fB?tag=a&tag=b\fR.
+.SS pstrhttp_header
+.PP
+Returns the \fBindex\fR\-th value of a header, or NULL.
+Header names are case\-insensitive.
+.SS pstrhttp_header_each
+.PP
+Visits the request headers in the order received.
+Stops and returns the callback's result when it is non\-zero.
+.SS pstrhttp_cookie
+.PP
+Returns a request cookie, or NULL.
+.SS pstrhttp_body
+.PP
+Returns the buffered request body. Empty for streamed bodies.
+.SS pstrhttp_bearer
+.PP
+Returns the token of an \fBAuthorization: Bearer\fR header, or NULL.
+The scheme is case\-insensitive and the token must be a b64token
+(RFC 6750); NULL as well if there are several \fBAuthorization\fR headers.
+Compare it with \fBpstrhttp_secure_equal\fR.
+.SS pstrhttp_aborted
+.PP
+Returns non\-zero if the client has disconnected, or shutdown gave up
+on the exchange (see \fBpstrhttp_stop\fR). Long handlers and deferred work
+should check it and stop early. A suspended exchange still needs its
+\fBpstrhttp_resume\fR, but nothing more runs and nothing is sent.
+A backend may only notice a disconnection once the exchange runs
+again: libmicrohttpd doesn't watch suspended connections. The built\-in
+HTTP/1.1 server does, and takes a client that shut down its sending
+side for one that left.
+.SH RESPONSE
+.SS pstrhttp_status
+.PP
+Sets the response status. The default is 200.
+.SS pstrhttp_get_status
+.PP
+Returns the response status.
+.SS pstrhttp_set_header
+.PP
+Sets a response header, replacing previous values.
+Names must be tokens; values with control characters other than tab
+(CR, LF and NUL among them) are rejected (EINVAL). So are
+\fBContent\-Length\fR and \fBTransfer\-Encoding\fR, which the server sets.
+.SS pstrhttp_add_header
+.PP
+Adds a response header, keeping previous values.
+.SS pstrhttp_remove_header
+.PP
+Removes a response header.
+.SS pstrhttp_res_body
+.PP
+Returns the response body, empty by default.
+Append to it with the pstring API. Not sent while a file body from
+\fBpstrhttp_send_fd\fR is set.
+.SS pstrhttp_send
+.PP
+Sets the status, \fBContent\-Type\fR and body. A NULL \fBtype\fR means
+\fBtext/plain; charset=utf\-8\fR. Returns \fBPSTRHTTP_END\fR, or a negative
+errno code, so a handler can \fBreturn pstrhttp_send(...);\fR.
+.SS pstrhttp_redirect
+.PP
+Responds with a redirect (301, 302, 303, 307 or 308).
+Returns \fBPSTRHTTP_END\fR, or a negative errno code.
+.SS pstrhttp_send_file
+.PP
+Responds with a file, supporting ranges and conditional requests.
+\fBpath\fR must not come from the request: use \fBpstrhttp_static\fR for that.
+Sets \fBETag\fR (strong, from size and modification time),
+\fBLast\-Modified\fR, \fBAccept\-Ranges\fR and a \fBContent\-Type\fR from the
+extension, and answers 304 to a matching \fBIf\-None\-Match\fR (else
+\fBIf\-Modified\-Since\fR) on GET and HEAD. A GET with one byte range gets
+206, or 416 if it can't be satisfied; several ranges, or an \fBIf\-Range\fR
+that doesn't match, get the whole file. Of the flags,
+\fBPSTRHTTP_FILE_DOWNLOAD\fR and \fBPSTRHTTP_FILE_IMMUTABLE\fR apply.
+Returns \fBPSTRHTTP_END\fR, or a negative errno code (\fB\-ENOENT\fR, \fB\-EISDIR\fR).
+.SS pstrhttp_send_fd
+.PP
+Responds with \fBlength\fR bytes of \fBfd\fR, starting at \fBoffset\fR, keeping
+the status and setting \fBContent\-Type\fR if \fBtype\fR isn't NULL. The
+descriptor is closed after the exchange, also on failure, or when a
+later \fBpstrhttp_send\fR or an error replaces the body. It must be a
+regular file: backends may send it with \fBsendfile\fR.
+Returns \fBPSTRHTTP_END\fR, or a negative errno code.
+.SS pstrhttp_cookie_flags
+.PP
+Cookie attributes.
+.PP
+\fBValues\fR
+.TP
+\fIPSTRHTTP_COOKIE_LAX\fR
+SameSite=Lax
+.TP
+\fIPSTRHTTP_COOKIE_STRICT\fR
+SameSite=Strict
+.TP
+\fIPSTRHTTP_COOKIE_NONE\fR
+SameSite=None, requires SECURE
+.SS pstrhttp_cookie
+.PP
+A cookie for \fBpstrhttp_set_cookie\fR.
+.PP
+\fBMembers\fR
+.TP
+\fIpath\fR
+NULL for "/"
+.TP
+\fIdomain\fR
+NULL for the request host only
+.TP
+\fImaxAge\fR
+Seconds, 0 for a session cookie, < 0 deletes
+.TP
+\fIflags\fR
+\fBpstrhttp_cookie_flags\fR
+.SS pstrhttp_set_cookie
+.PP
+Adds a \fBSet\-Cookie\fR header.
+.SH ERRORS
+.SS pstrhttp_throw
+.PP
+Fails the exchange with an HTTP status and a message for the client,
+formatted into the arena. ERROR hooks decide how it is rendered; by
+default it is sent as plain text.
+Returns \fBPSTRHTTP_ERROR\fR: \fBreturn pstrhttp_throw(ctx, 404, "No user");\fR
+.SS pstrhttp_error
+.PP
+In ERROR hooks: returns the status of the failure, 500 for errno
+results. Writes the message (NULL for errno results) and the errno
+code (0 for \fBpstrhttp_throw\fR) to the outputs that aren't NULL.
+.SH DEFERRED RESPONSES AND STREAMING
+.SS pstrhttp_suspend
+.PP
+Suspends the exchange so it can be finished later, from any thread.
+The server thread moves on to other connections.
+Returns \fBPSTRHTTP_PENDING\fR: \fBreturn pstrhttp_suspend(ctx);\fR
+.SS pstrhttp_resume
+.PP
+Resumes a suspended exchange with the result the suspended step would
+have returned, and the pipeline continues on a server thread.
+Callable from any thread, once per suspension, also after the
+exchange was cancelled by shutdown (then it only releases \fBctx\fR).
+Never fails and never allocates, so it is safe on error paths.
+.SS pstrhttp_stream
+.PP
+Makes the response a stream, from a handler or hook (calling it
+again returns the same stream). The status and headers are sent once
+the pipeline is done, then the queued data as it comes, with chunked
+encoding (\fBpstrhttp_dispatch\fR collects it all). Another body set
+afterwards (\fBpstrhttp_send\fR, an error response) replaces the stream:
+writes then fail with EPIPE, and \fBpstrhttp_stream\fR with EBUSY.
+.PP
+The context stays valid until both the response was sent and
+\fBpstrhttp_stream_end\fR was called; \fBpstrhttp_close\fR waits for that.
+Returns NULL and sets errno on failure (EINVAL past the AFTER hooks).
+.SS pstrhttp_stream_write
+.PP
+Queues a copy of \fBdata\fR on a stream. Callable from any thread, but
+one at a time (writes, events and \fBpstrhttp_stream_end\fR of a stream
+must not overlap). The queue holds up to 64 writes and 1 MiB; a write
+to an empty queue is always taken. Data written during the pipeline
+is sent after it, so a handler that writes more gets EAGAIN.
+.PP
+\fBErrors\fR
+.PP
+EAGAIN (queue full: the notify callback runs once there is
+room), EPIPE (the client disconnected, shutdown closed the stream or
+an error response replaced it), EINVAL (after \fBpstrhttp_stream_end\fR),
+ENOMEM.
+.SS pstrhttp_stream_event
+.PP
+Queues one Server\-Sent Event, like \fBpstrhttp_stream_write\fR. \fBevent\fR
+and \fBid\fR may be NULL, and must not contain line breaks (EINVAL); line
+breaks in \fBdata\fR become several \fBdata:\fR lines. Set the Content\-Type
+(\fBtext/event\-stream\fR) yourself.
+.SS pstrhttp_stream_notify
+.PP
+Sets a callback, run on a server thread when the queue has room again
+after EAGAIN, or once when the stream is cut short (the client
+disconnected, shutdown, or an error response replaced it; then
+\fBpstrhttp_aborted\fR is true and writes fail with EPIPE). It may write
+and end the stream. With libmicrohttpd, a client leaving while
+nothing is queued is only noticed at the next write. NULL removes it.
+.SS pstrhttp_stream_end
+.PP
+Ends the stream: the response ends after the queued data. Required
+for every stream, also after EPIPE. \fBstream\fR is invalid afterwards.
+.SH WEBSOCKETS
+.SS pstrhttp_ws_type
+.PP
+Types of WebSocket messages.
+.SS WebSocket endpoints
+.PP
+A WebSocket endpoint answers \fBGET\fR handshakes (RFC 6455, version 13,
+no body) like a route: BEFORE hooks run first, so guards, rate limits
+and \fBOrigin\fR checks belong there (browsers don't apply CORS to
+WebSockets, so a cookie\-authenticated endpoint must check \fBOrigin\fR
+itself). Hooks may add headers to the 101, such as a chosen
+\fBSec\-WebSocket\-Protocol\fR; subprotocols and extensions are not
+negotiated by the library (no compression). An AFTER hook may replace
+the 101 with another response. Malformed handshakes get 400, a plain
+request or another version 426, and backends without WebSockets 501
+(\fBpstrhttp_dispatch\fR among them; \fBpstrhttp_open\fR refuses a tree with
+WebSocket endpoints on such a backend with ENOTSUP).
+.PP
+Every connection of a server is served by one thread of its own: the
+callbacks of all connections run there, one at a time, and must not
+block. Pings are answered by the library, which also pings quiet
+connections (see \fBlimits.idleTimeoutMs\fR). Messages over
+\fBlimits.maxWsMessage\fR close the connection with 1009, invalid text
+with 1007, protocol errors with 1002. \fBpstrhttp_stop\fR sends 1001
+(going away) to every client and drops those still open at the stop
+timeout.
+.SS pstrhttp_ws_vt
+.PP
+WebSocket callbacks, all optional.
+.PP
+\fBMembers\fR
+.TP
+\fIopen\fR
+Called after the upgrade. \fBctx\fR is the upgrade request, whose
+values (\fBpstrhttp_get\fR) are still there, and is valid only during
+this call. Messages may be sent from here. Returns \fB0\fR to accept,
+or an errno code to close with 1008 (then \fBclose\fR isn't called).
+.TP
+\fImessage\fR
+Called for each complete message; text is valid UTF\-8. \fBdata\fR is
+valid during the call. Returns \fB0\fR, or an errno code to close
+with 1011.
+.TP
+\fIclose\fR
+Called once when an accepted connection ends, also when the
+server closes. \fBcode\fR and \fBreason\fR are the peer's close frame
+(1005 if it had no code), else ours if the peer left after it,
+else 1006 (gone without a close) or 1001 (server closing).
+\fBws\fR is invalid after this returns.
+.SS pstrhttp_ws
+.PP
+Adds a WebSocket endpoint at \fBpath\fR. \fBvt\fR must outlive the server.
+.SS pstrhttp_ws_send
+.PP
+Queues a copy of a message. Callable from any thread until the
+\fBclose\fR callback returns. A message to an empty queue always fits;
+otherwise the queue holds 256 messages or 1 MiB.
+.PP
+\fBErrors\fR
+.PP
+EAGAIN (queue full: try again later), EPIPE (closing or
+closed), EMSGSIZE (over \fBlimits.maxWsMessage\fR), EINVAL (bad type, or
+text that isn't valid UTF\-8), ENOMEM.
+.SS pstrhttp_ws_close
+.PP
+Starts the closing handshake: queued messages go out first, later
+sends fail with EPIPE, and the peer has 5 seconds to answer. Codes
+that can't be sent become 1000; the reason is cut to 123 bytes at a
+character boundary, and dropped unless valid UTF\-8. Only the first
+call counts. Callable from any thread, like \fBpstrhttp_ws_send\fR.
+.SS pstrhttp_ws_data
+.PP
+Gets and sets a user pointer of the connection.
+.SS pstrhttp_ws_get
+.PP
+Finds a value from the endpoint node up to the root.
+.SH SECURITY MIDDLEWARE
+.SS pstrhttp_cors
+.PP
+Options for \fBpstrhttp_use_cors\fR.
+.PP
+\fBMembers\fR
+.TP
+\fIorigins\fR
+NULL\-terminated list of origins (\fBhttps://app.example\fR), compared
+whole and ignoring case; "*" for any.
+.TP
+\fImethods\fR
+Allowed methods, 0 for those of the routes
+.TP
+\fIheaders\fR
+Allowed request headers (\fB"Content\-Type, Authorization"\fR), or NULL
+for only the CORS\-safelisted ones.
+.TP
+\fIexposeHeaders\fR
+Exposed response headers, or NULL
+.TP
+\fImaxAge\fR
+Seconds to cache preflight results, or 0
+.TP
+\fIcredentials\fR
+Allow credentials, not with "*"
+.SS pstrhttp_use_cors
+.PP
+Handles CORS under \fBnode\fR, in a BEFORE hook. The options are copied.
+The nearest node's settings apply, once per request.
+.PP
+Requests with an allowed \fBOrigin\fR get \fBAccess\-Control\-Allow\-Origin\fR
+(and \fBAccess\-Control\-Allow\-Credentials\fR, \fB\-Expose\-Headers\fR), also
+when they fail; others get no CORS headers and are processed anyway,
+the browser enforces the result. \fBVary: Origin\fR is added unless the
+origin is "*".
+.PP
+Preflights (OPTIONS with \fBOrigin\fR and \fBAccess\-Control\-Request\-Method\fR)
+get 204, with the allowed methods, headers and max age if the origin
+is allowed. A path without an OPTIONS route has its preflights
+answered by the root pipeline with the settings of the route they ask
+about: only root hooks run, so guards on groups don't see them. On a
+route that takes OPTIONS the hook answers instead, ending the BEFORE
+hooks: add CORS before guards there.
+.PP
+\fBErrors\fR
+.PP
+EINVAL (no origins, "*" with credentials, invalid values).
+.SS pstrhttp_use_security_headers
+.PP
+Adds common security headers under \fBnode\fR, in an AFTER hook, to
+responses that don't have them yet (so handlers can override them):
+\fBX\-Content\-Type\-Options: nosniff\fR,
+\fBReferrer\-Policy: strict\-origin\-when\-cross\-origin\fR,
+\fBX\-Frame\-Options: SAMEORIGIN\fR, and on secure connections
+(\fBpstrhttp_is_secure\fR) \fBStrict\-Transport\-Security: max\-age=31536000\fR.
+\fBcsp\fR sets \fBContent\-Security\-Policy\fR (may be NULL); a value that isn't
+a valid header value is EINVAL.
+.SS pstrhttp_use_rate_limit
+.PP
+Limits each client address (\fBpstrhttp_remote_addr\fR) to \fBrequests\fR
+per \fBwindowMs\fR under \fBnode\fR, in a BEFORE hook, answering 429 with
+\fBRetry\-After\fR beyond that. A client may send \fBrequests\fR at once, then
+one every \fBwindowMs / requests\fR. Nested limits all apply, each with
+its own count. Each limit tracks up to 65536 addresses; when that
+fills up, the ones closest to their full allowance are forgotten
+first. Both arguments must be non\-zero (EINVAL).
+.SS pstrhttp_secure_equal
+.PP
+Compares two strings in time that depends only on their lengths, for
+tokens and password hashes. Returns non\-zero if they are equal; NULL
+is equal to nothing.
+.SH TESTING
+.SS pstrhttp_header
+.PP
+A request header for \fBpstrhttp_dispatch\fR.
+.SS pstrhttp_request
+.PP
+A request for \fBpstrhttp_dispatch\fR.
+.PP
+\fBMembers\fR
+.TP
+\fImethod\fR
+"GET" when NULL
+.TP
+\fIremoteAddr\fR
+"127.0.0.1" when NULL
+.SS pstrhttp_response
+.PP
+A response captured by \fBpstrhttp_dispatch\fR.
+.PP
+\fBMembers\fR
+.TP
+\fIheaders\fR
+Raw header block, \fBName: value\er\en\fR lines
+.SS pstrhttp_dispatch
+.PP
+Runs a request through the whole pipeline without a network, waiting
+for deferred and streamed responses (forever, if a suspended exchange
+is never resumed). The server must be open, but doesn't need to be
+running. \fBContent\-Length\fR is added when there is a body and neither it
+nor \fBTransfer\-Encoding\fR is given. \fBout\->headers\fR holds the response
+headers and \fBContent\-Length\fR; HEAD responses have no body. Free \fBout\fR
+with \fBpstrhttp_response_free\fR.
+.SS pstrhttp_response_header
+.PP
+Returns the first value of a header in a captured response, or NULL.
+.SS pstrhttp_response_free
+.PP
+Frees a response captured by \fBpstrhttp_dispatch\fR.

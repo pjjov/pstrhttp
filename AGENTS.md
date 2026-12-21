@@ -88,6 +88,7 @@ examples/                       programs on the public API only; smoke.py runs
                                 each one, sends requests and stops it
 bench/bench.c                   throughput of the backends and of dispatch
 tools/check-install.sh          installs a build, compiles against it
+docs/reference/, docs/manual/   generated from the headers by docs/generate.sh
 subprojects/*.wrap              pinned dependency versions
 ```
 
@@ -173,6 +174,21 @@ Run `clang-format -i` on touched C files; the style is in `.clang-format`.
 - Exported functions are marked `PSTR_API`; everything else is hidden.
 - Every source file starts with the project license block and SPDX lines,
   copied from an existing file.
+
+## Documentation
+
+`docs/generate.sh` runs `nanodoc` on the public headers and writes
+`docs/reference/*.md` and `docs/manual/*.3`. Never edit those by hand: change
+the header, then run the script and commit the pages with it.
+
+- `/** ... */` goes directly before a declaration, `/**< ... */` after a
+  member on the same line. Other comments don't reach the pages.
+- `Module:` is the overview of a header, `Group:` starts a section, and
+  `Name:` documents something that isn't a declaration (`Path syntax`).
+- `Errors:` takes one line; quote the value (`Errors: "..."`) if it needs more.
+- The text is Markdown: put blank lines around lists.
+- A new header needs a page in the README; `meson.build` installs its manual
+  page along with it.
 
 ## Invariants
 
