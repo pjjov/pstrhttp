@@ -1,8 +1,8 @@
 [wrap-file]
-directory = cpolyfill-2.2.0
-source_url = https://github.com/pjjov/cpolyfill/archive/refs/tags/v2.2.0.tar.gz
-source_filename = cpolyfill-v2.2.0.tar.gz
-source_hash = cc8d7d794cab87cc7b4fd02ad20f45358aaf1a4bc2d08b42348d0d30f8b9cf60
+directory = cpolyfill-2.3.0
+source_url = https://github.com/pjjov/cpolyfill/archive/refs/tags/v2.3.0.tar.gz
+source_filename = cpolyfill-v2.3.0.tar.gz
+source_hash = 3fb12152069981c20d4e6d212f73c5ee5d73c881fd5aeac7a2af539105013c54
 
 [provide]
 dependency_names = cpolyfill
