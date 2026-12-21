@@ -7,14 +7,15 @@
 project(
     'pstrhttp',
     'c',
-    version: '0.1.0',
+    version: '2.0.0',
     license: 'Apache-2.0',
     license_files: ['LICENSE'],
     meson_version: '>= 1.1.0',
     default_options: ['c_std=c11', 'warning_level=3'],
 )
 
-soversion = '0'
+# The ABI only breaks with the major version.
+soversion = meson.project_version().split('.')[0]
 
 cc = meson.get_compiler('c')
 inc = include_directories('include')
