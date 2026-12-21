@@ -23,18 +23,15 @@ mkdir -p docs/reference docs/manual
 
 for header in include/pstring/**/*.h; do
     # pstring/http/json.h -> pstring-http-json
-    include=${header#include/}
-    name=${include%.h}
+    name=${header#include/}
+    name=${name%.h}
     name=${name//\//-}
 
     echo "$name"
     "$nanodoc" --strict -k docs/nanodoc.keywords -f md \
         -o "docs/reference/$name.md" "$header"
     "$nanodoc" --strict -k docs/nanodoc.keywords -f man --synopsis \
+        --include-dir=include --man-name="$name" \
         --man-source="pstrhttp $version" --man-manual="pstrhttp manual" \
         -o "docs/manual/$name.3" "$header"
-
-    # nanodoc only knows the file name, not the path users include.
-    sed -i "s|#include <${header##*/}>|#include <$include>|" \
-        "docs/manual/$name.3"
 done
