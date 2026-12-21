@@ -25,13 +25,14 @@ root=$work/root$prefix
 
 pcdir=$(dirname "$(find "$root" -name pstrhttp.pc)")
 libdir=$(dirname "$pcdir")
-export PKG_CONFIG_PATH=$pcdir
-# The .pc files name the final prefix, not the temporary one.
-pc() { pkg-config --define-variable=prefix="$root" "$@"; }
+# The installed .pc files name the final prefix, not the temporary one. The
+# ones of dependencies elsewhere are right as they are.
+sed -i "s|^prefix=.*|prefix=$root|" "$pcdir"/*.pc
+export PKG_CONFIG_PATH=$pcdir${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}
 
-pc --print-errors --exists pstrhttp
-echo "pstrhttp $(pc --modversion pstrhttp), requires:" \
-    $(pc --print-requires pstrhttp)
+pkg-config --print-errors --exists pstrhttp
+echo "pstrhttp $(pkg-config --modversion pstrhttp), requires:" \
+    $(pkg-config --print-requires pstrhttp)
 
 for header in "$root"/include/pstring/http.h "$root"/include/pstring/http/*.h; do
     name=${header#"$root"/include/}
@@ -74,5 +75,5 @@ C
 sed 's/^/    /' < <(grep '^#include <pstring' "$work/main.c")
 # shellcheck disable=SC2046 # flags are meant to be split
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror "$work/main.c" -o "$work/main" \
-    $(pc --cflags pstrhttp) -L"$libdir" $(pc --libs pstrhttp)
-LD_LIBRARY_PATH=$libdir "$work/main"
+    $(pkg-config --cflags pstrhttp) -L"$libdir" $(pkg-config --libs pstrhttp)
+LD_LIBRARY_PATH=$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} "$work/main"
