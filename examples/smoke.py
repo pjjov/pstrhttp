@@ -143,6 +143,45 @@ def events(port, _):
     return c
 
 
+def todo(port, _):
+    htmx = {"HX-Request": "true"}
+
+    def add(title, headers=htmx):
+        return request(
+            port,
+            "POST",
+            "/",
+            b'--x\r\nContent-Disposition: form-data; name="title"\r\n\r\n'
+            + title + b"\r\n--x--\r\n",
+            {"Content-Type": "multipart/form-data; boundary=x", **headers},
+        )
+
+    status, h, page = request(port, "GET", "/")
+    check((status, h["Content-Type"]), (200, "text/html; charset=utf-8"))
+    check(page.startswith(b"<!DOCTYPE html>"), True)
+    check("HX-Request" in h["Vary"], True)
+
+    # The new item without a layout, and the count to replace.
+    status, _, body = add(b"<Milk>")
+    check((status, body.startswith(b'<li id="todo-1">&lt;Milk&gt;')), (200, True))
+    check(body.endswith(b'hx-swap-oob="true">1</span>\n'), True)
+    status, h, _ = add(b"Bread", {})
+    check((status, h["Location"]), (303, "/"))
+    check(request(port, "GET", "/")[2].count(b"<li"), 2)
+
+    check(b"<s>Bread</s>" in request(port, "POST", "/2/toggle", headers=htmx)[2], True)
+    status, _, body = request(port, "DELETE", "/1", headers=htmx)
+    check((status, b"<li" in body, b">0<" in body), (200, False, True))
+    status, _, body = request(port, "GET", "/", headers=htmx)
+    check((status, body.startswith(b"<h1>"), body.count(b"<li")), (200, True, 1))
+
+    status, _, body = add(b"")
+    check((status, body), (422, b"<p>422 A title is required</p>\n"))
+    status, _, body = request(port, "GET", "/no/such/page")
+    check((status, body.startswith(b"<!DOCTYPE html>")), (404, True))
+    check(add(b"x", {"Origin": "http://evil.example"})[0], 403)
+
+
 def main():
     name, program = sys.argv[1:]
     with tempfile.TemporaryDirectory() as directory:

@@ -10,6 +10,7 @@ examples = {
     'chat': true,
     'events': true,
     'notes': serde_dep.found(),
+    'todo': template_dep.found(),
 }
 
 # Streams and WebSockets need a server of its own, not a FastCGI gateway.
