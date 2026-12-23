@@ -54,6 +54,11 @@ if serde_dep.found()
     lib_deps += serde_dep
 endif
 
+if template_dep.found()
+    src += files('http/template.c')
+    lib_deps += template_dep
+endif
+
 # Only functions marked with PSTR_API are exported.
 lib_args = backend_args
 if host_machine.system() in ['windows', 'cygwin']

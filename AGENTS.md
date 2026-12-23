@@ -23,6 +23,7 @@ include/pstring/http.h          public API (backend-agnostic)
 include/pstring/http/<name>.h   backend options and native handles
                                 (microhttpd, fastcgi)
 include/pstring/http/json.h     JSON helpers over pstring-serde (optional)
+include/pstring/http/template.h HTML templates over pstring-template (optional)
 src/core/                       the tree, routing and the life of an exchange
   server.{c,h}                  lifecycle, backend selection, log, sticky errors
   tree.{c,h}                    builders, hooks, keyed values, destructors
@@ -44,6 +45,8 @@ src/http/                       what handlers use
   stream.{c,h}                  streamed responses: queue, back-pressure,
                                 SSE, sleep/kick handshake with the backend
   json.c                        built only with the `json` option
+  template.c                    template sets, layouts, rendering, htmx; built
+                                only with the `template` option
 src/middleware/                 built-in hooks; what the core calls itself is in
                                 middleware.h
   headers.c                     security headers, `secure_equal`
@@ -106,6 +109,9 @@ CC=clang meson setup build-fuzz -Dfuzz=true -Dtests=false \
 ./build-fuzz/fuzz/fuzz-multipart -max_total_time=120 fuzz/corpus/multipart
 ```
 
+The test runner isolates tests in child processes, which hides leaks. Run
+`./build-asan/tests/pstrhttp-tests --no-isolate [SUITE]` to have them reported.
+
 TSan only understands libraries built with it: with installed
 dependencies it reports races that don't exist, hence the wraps.
 
@@ -122,8 +128,8 @@ shows contention that sockets hide.
 `--wrap-mode=forcefallback` may leave an untracked
 `subprojects/xxhash.wrap`; don't commit it.
 
-Backends and JSON are meson features (`-Dmicrohttpd=enabled`, `-Dfastcgi=disabled`,
-`-Dhttp1=disabled`, `-Djson=`). Backend options structs
+Backends, JSON and templates are meson features (`-Dmicrohttpd=enabled`,
+`-Dfastcgi=disabled`, `-Dhttp1=disabled`, `-Djson=`, `-Dtemplate=`). Backend options structs
 start with `enum pstrhttp_backend backend;`, which `pstrhttp_open` checks.
 Tests that need a backend skip (`pf_test_skip`, exit 77) when it isn't
 built. Backend tests (`tests/server.c`) run a real server on

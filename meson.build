@@ -35,6 +35,19 @@ serde_dep = dependency(
     required: get_option('json'),
 )
 
+# Optional HTML templates
+template_dep = dependency(
+    'pstring-template',
+    version: '>= 2.2.0',
+    required: get_option('template'),
+)
+if template_dep.found() and not serde_dep.found()
+    if get_option('template').enabled()
+        error('The template option needs pstring-serde, enable json.')
+    endif
+    template_dep = dependency('', required: false)
+endif
+
 # Backends
 microhttpd_dep = dependency(
     'libmicrohttpd',
@@ -77,7 +90,8 @@ subdir('src')
 pstrhttp_dep = declare_dependency(
     link_with: lib,
     include_directories: inc,
-    dependencies: [allocator_dep, pstring_dep] + (serde_dep.found() ? [serde_dep] : []),
+    dependencies: [allocator_dep, pstring_dep] + (serde_dep.found() ? [serde_dep] : [])
+        + (template_dep.found() ? [template_dep] : []),
 )
 
 meson.override_dependency('pstrhttp', pstrhttp_dep)
@@ -87,6 +101,9 @@ install_headers('include/pstring/http.h', subdir: 'pstring')
 extra_headers = backend_headers
 if serde_dep.found()
     extra_headers += 'include/pstring/http/json.h'
+endif
+if template_dep.found()
+    extra_headers += 'include/pstring/http/template.h'
 endif
 install_headers(extra_headers, subdir: 'pstring/http')
 public_headers = files(['include/pstring/http.h'] + extra_headers)
@@ -101,7 +118,7 @@ endforeach
 # Dependencies from wraps don't install .pc files, and requiring one that
 # doesn't exist would make pkg-config fail.
 pkg_requires = []
-foreach dep : [allocator_dep, pstring_dep, serde_dep]
+foreach dep : [allocator_dep, pstring_dep, serde_dep, template_dep]
     if dep.found() and dep.type_name() == 'pkgconfig'
         pkg_requires += dep.name()
     endif
@@ -141,4 +158,11 @@ summary(
     bool_yn: true,
 )
 
-summary({'JSON (pstring-serde)': serde_dep.found()}, section: 'Features', bool_yn: true)
+summary(
+    {
+        'JSON (pstring-serde)': serde_dep.found(),
+        'Templates (pstring-template)': template_dep.found(),
+    },
+    section: 'Features',
+    bool_yn: true,
+)

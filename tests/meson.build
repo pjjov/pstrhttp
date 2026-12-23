@@ -2,12 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
 header_args = serde_dep.found() ? ['-DPSTRHTTP_TEST_JSON'] : []
+if template_dep.found()
+    header_args += '-DPSTRHTTP_TEST_TEMPLATE'
+endif
 
 unit_sources = []
 unit_args = []
 if serde_dep.found()
     unit_sources += 'json.c'
     unit_args += '-DPSTRHTTP_TEST_JSON'
+endif
+if template_dep.found()
+    unit_sources += 'template.c'
+    unit_args += '-DPSTRHTTP_TEST_TEMPLATE'
 endif
 if http1_enabled
     unit_sources += ['h1.c', 'http1.c']

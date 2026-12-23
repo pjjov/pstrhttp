@@ -9,6 +9,8 @@ option('http1', type: 'feature', value: 'enabled',
     description: 'Build the built-in HTTP/1.1 backend')
 option('json', type: 'feature', value: 'auto',
     description: 'Build the JSON helpers (pstring/http/json.h) over pstring-serde')
+option('template', type: 'feature', value: 'auto',
+    description: 'Build the HTML templates (pstring/http/template.h) over pstring-template, needs json')
 option('tests', type: 'boolean', value: true,
     description: 'Build the test suite')
 option('fuzz', type: 'boolean', value: false,

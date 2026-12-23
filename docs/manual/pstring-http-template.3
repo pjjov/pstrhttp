@@ -1,0 +1,248 @@
+.TH "PSTRING\-HTTP\-TEMPLATE" "3" "" "pstrhttp 2.0" "pstrhttp manual"
+.SH NAME
+pstring\-http\-template \- HTML pages and fragments through pstring\-template.
+.SH SYNOPSIS
+.nf
+\fB#include <pstring/http/template.h>\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_template_def {
+    const char *name;
+    const char *source;
+};\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_templates {
+    const char *dir;
+    const struct pstrhttp_template_def *defs;
+    const char *layout;
+    pstrhttp_fn *fragment;
+    int strict;
+    int reload;
+};\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_use_templates(
+    pstrhttp_node_t *node, const struct pstrhttp_templates *options
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_template(pstrhttp_node_t *route, const char *name);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_layout(pstrhttp_node_t *node, const char *name);\fR
+.fi
+.PP
+.nf
+\fBpstrobj_t *pstrhttp_template_vars(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_render(
+    pstrhttp_ctx_t *ctx,
+    int status,
+    const char *name,
+    pserde_fn fn,
+    const void *value
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_render_add(
+    pstrhttp_ctx_t *ctx, const char *name, pserde_fn fn, const void *value
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_template_buffer(
+    const pstrhttp_node_t *node,
+    const char *name,
+    pserde_fn fn,
+    const void *value,
+    pstring_t *out
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_template_errors(pstrhttp_ctx_t *ctx);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_htmx_fragment(pstrhttp_ctx_t *ctx);\fR
+.fi
+.SH DESCRIPTION
+.PP
+Installed when the library is built with the \fBtemplate\fR option, which
+needs \fBpstring\-serde\fR and \fBpstring\-template\fR 2.2.0. Templates are
+compiled when the server starts and rendered with the same \fBpserde_fn\fR
+that describes a struct for \fBpstring/http/json.h\fR:
+.PP
+.RS 4
+.nf
+static int list_users(pstrhttp_ctx_t *ctx) {
+    struct users *users = pstrhttp_get(ctx, &USERS);
+    return pstrhttp_render(ctx, 200, NULL, users_fields, users);
+}
+
+static int init(pstrhttp_node_t *root, void *user) {
+    struct pstrhttp_templates t = {
+        .dir = "views",
+        .layout = "layouts/main",
+        .fragment = pstrhttp_htmx_fragment,
+    };
+    pstrhttp_use_templates(root, &t);
+    pstrhttp_template(
+        pstrhttp_route(root, PSTRHTTP_GET, "/users", list_users),
+        "users/list"
+    );
+    return 0;
+}
+.fi
+.RE
+.PP
+The syntax is described in \fB<pstring/template.h>\fR. Values are encoded as
+HTML, and \fB{{>name}}\fR writes another template of the same set.
+.PP
+A layout is the template around a page, which it writes with
+\fB{{>content}}\fR. Both see the same values:
+.PP
+.RS 4
+.nf
+<title>{{title}}</title>
+<main>{{>content}}</main>
+.fi
+.RE
+.PP
+Don't leave \fB{{>content}}\fR alone on an indented line: the indentation
+would be added to every line of the page, also inside \fB<pre>\fR and
+\fB<textarea>\fR.
+.PP
+A template that can't be rendered is logged and fails the exchange with
+500; nothing of it is sent. That includes a \fB{{>name}}\fR that doesn't
+exist, which isn't noticed before.
+.SH BUILDING THE TREE (INITIALIZATION ONLY)
+.SS pstrhttp_template_def
+.PP
+A template that is part of the program.
+.SS pstrhttp_templates
+.PP
+Options for \fBpstrhttp_use_templates\fR. Zero\-initialize, then set what you
+need.
+.PP
+\fBMembers\fR
+.TP
+\fIdir\fR
+Directory with templates, or NULL. Every \fB.html\fR file in it and in
+its subdirectories is one, named after its path: \fBusers/list\fR for
+\fBusers/list.html\fR. Names starting with \fB.\fR are skipped.
+.TP
+\fIdefs\fR
+Templates from memory, ending with a zeroed entry, or NULL.
+.TP
+\fIlayout\fR
+Layout for \fBnode\fR, like \fBpstrhttp_layout\fR; NULL inherits it.
+.TP
+\fIfragment\fR
+Called for each page that has a layout. Returns non\-zero to send the
+page without it, or a negative errno code to fail. A callback that
+depends on request headers has to add them to \fBVary\fR. NULL inherits
+it. See \fBpstrhttp_htmx_fragment\fR.
+.TP
+\fIstrict\fR
+Writing a value that is missing fails, instead of writing nothing.
+.TP
+\fIreload\fR
+For development: read and compile the files of \fBdir\fR again whenever
+they are rendered. New files still need a restart.
+.SS pstrhttp_use_templates
+.PP
+Adds templates for \fBnode\fR and its descendants. The options are copied.
+.PP
+A name that isn't in the set of the nearest node is searched in the sets
+above it, so a module can bring its own pages and use the layout of the
+application. Add the sets of outer nodes first.
+.PP
+\fBErrors\fR
+.PP
+EINVAL (no templates, a syntax error, the reserved name
+\fBcontent\fR), EEXIST (a name used twice), ENOENT (no such directory or
+layout), ENOMEM, and errors from reading files.
+.SS pstrhttp_template
+.PP
+Sets the template that \fBpstrhttp_render\fR uses for a route when it isn't
+given a name. Add the set first.
+.PP
+\fBErrors\fR
+.PP
+EINVAL, ENOENT (no such template), ENOMEM.
+.SS pstrhttp_layout
+.PP
+Sets the layout for the pages under \fBnode\fR, or with NULL, that they have
+none. The nearest node wins, and layouts don't nest. Add the set first.
+.PP
+\fBErrors\fR
+.PP
+EINVAL, ENOENT (no such template), ENOMEM.
+.SH RENDERING
+.SS pstrhttp_template_vars
+.PP
+Returns a dict with values for every template this request renders, for
+what layouts need: the user, a menu, a CSRF token. It is empty at first
+and lives in the exchange arena. NULL without memory.
+.PP
+.RS 4
+.nf
+pstrobj_t *vars = pstrhttp_template_vars(ctx);
+pstrobj_copy_string(pstrobj_dict_puts(vars, "user", 0), "Ana", 0);
+.fi
+.RE
+.SS pstrhttp_render
+.PP
+Responds with the template \fBname\fR, or the one of the route if it's NULL,
+inside its layout. The values are the fields of \fBvalue\fR, then those of
+\fBpstrhttp_template_vars\fR; \fBfn\fR can be NULL if there are only the latter.
+\fBContent\-Type\fR becomes \fBtext/html; charset=utf\-8\fR, unless the response
+already has one.
+Returns \fBPSTRHTTP_END\fR, or a negative errno code.
+.SS pstrhttp_render_add
+.PP
+Adds a template to the end of the response body, without a layout and
+keeping the status. With \fBpstrhttp_render\fR before it, this sends several
+fragments at once, such as the out\-of\-band swaps of htmx. A file or
+stream body is replaced.
+Returns \fBPSTRHTTP_END\fR, or a negative errno code, which leaves the body
+as it was.
+.SS pstrhttp_template_buffer
+.PP
+Adds a template to the end of \fBout\fR, without a layout or the values of a
+request. Finds it from \fBnode\fR, such as \fBpstrhttp_root(srv)\fR. Callable
+from any thread, for fragments sent with \fBpstrhttp_stream_event\fR or
+\fBpstrhttp_ws_send\fR. On failure \fBout\fR is left as it was.
+.PP
+\fBErrors\fR
+.PP
+EINVAL, ENOENT (no such template), ENOMEM, and errors from
+rendering.
+.SH HOOKS AND CALLBACKS
+.SS pstrhttp_template_errors
+.PP
+ERROR hook that renders failures with the template \fBerrors/<status>\fR
+(\fBerrors/404\fR), or else \fBerrors/error\fR, inside the layout. The values are
+\fBstatus\fR, \fBreason\fR (\fBNot Found\fR) and \fBmessage\fR, which is the reason if
+there is none, and those of \fBpstrhttp_template_vars\fR. Without a template
+the next hook gets the error. Requests that match no route use the
+templates of the root.
+.SS pstrhttp_htmx_fragment
+.PP
+For \fBfragment\fR: pages requested by htmx 2 or 4 are sent without their
+layout, except those that replace the whole page. These are history
+requests, those with \fBHX\-Request\-Type: full\fR, and without that header
+(htmx 2) boosted links. Adds the headers it reads to \fBVary\fR.
+.PP
+htmx 2 doesn't show responses with 4xx and 5xx by default, see its
+\fBresponseHandling\fR setting; htmx 4 does.

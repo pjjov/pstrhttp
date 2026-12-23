@@ -13,5 +13,8 @@
 #ifdef PSTRHTTP_TEST_JSON
     #include <pstring/http/json.h>
 #endif
+#ifdef PSTRHTTP_TEST_TEMPLATE
+    #include <pstring/http/template.h>
+#endif
 
 int main() { return 0; }

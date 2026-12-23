@@ -56,6 +56,9 @@ int main(void) {
   the tree inherits, checked when the server starts.
 - **Bodies:** buffered, streamed or `multipart/form-data`, with limits per
   route. JSON to and from C structs through `pstring-serde`.
+- **HTML:** pages, layouts and fragments from templates, through
+  `pstring-template`. The same page is sent whole to a browser and without its
+  layout to htmx.
 - **Responses:** files with ranges and conditional requests, directory
   trees, streams with back-pressure, Server-Sent Events.
 - **Asynchronous work:** any step can suspend its exchange and have another
@@ -98,6 +101,7 @@ meson install -C build
 | `fastcgi` | enabled | The FastCGI backend |
 | `microhttpd` | auto | The libmicrohttpd backend |
 | `json` | auto | JSON helpers, `<pstring/http/json.h>` |
+| `template` | auto | HTML templates, `<pstring/http/template.h>`, needs `json` |
 | `tests`, `examples` | true | Built and run by `meson test` |
 | `benchmarks` | false | `build/bench/pstrhttp-bench` |
 | `fuzz` | false | libFuzzer targets, needs clang |
@@ -111,6 +115,7 @@ with `dependency('pstrhttp')`, which also works as a subproject.
 | --- | --- | --- |
 | [`hello.c`](./examples/hello.c) | Greets you | Routes, parameters, stopping on Ctrl+C |
 | [`notes.c`](./examples/notes.c) | A JSON API | Modules, keyed values, guards, JSON, errors, workers |
+| [`todo.c`](./examples/todo.c) | A to-do list | HTML templates, layouts, htmx, forms |
 | [`files.c`](./examples/files.c) | Serves a directory and takes uploads | Static files, multipart bodies, redirects |
 | [`chat.c`](./examples/chat.c) | A chat room | WebSockets, checking `Origin` |
 | [`events.c`](./examples/events.c) | A clock | Server-Sent Events, streams fed by another thread |
@@ -137,6 +142,7 @@ pstrhttp_response_free(&res);
 
 - [HTTP server framework](./docs/reference/pstring-http.md), start here
 - [JSON bodies](./docs/reference/pstring-http-json.md)
+- [HTML templates](./docs/reference/pstring-http-template.md)
 - [FastCGI backend](./docs/reference/pstring-http-fastcgi.md)
 - [libmicrohttpd backend](./docs/reference/pstring-http-microhttpd.md)
 
