@@ -90,6 +90,7 @@ valid until the end of the exchange.
 - [`pstrhttp_set`](#pstrhttp_set) — Attaches a value to a node and its descendants, replacing a value set on the same node (whose `free` is called).
 - [`pstrhttp_require`](#pstrhttp_require) — Declares that requests reaching `node` use `key`.
 - [`pstrhttp_lookup`](#pstrhttp_lookup) — Finds a value, searching from `node` up to the root.
+- [`pstrhttp_node_path`](#pstrhttp_node_path) — Adds the full path pattern of `node` to the end of `out`: the prefixes of the nodes above it and its own, joined with `/` (`/api/users/:id`), and `/` for the root.
 - [`pstrhttp_get`](#pstrhttp_get) — Finds a value, searching the per-request values first, then from the matched route (or the root) up to the root.
 - [`pstrhttp_ctx_set`](#pstrhttp_ctx_set) — Sets a per-request value, such as the user found by a guard.
 - [`pstrhttp_defer`](#pstrhttp_defer) — Calls `fn(value)` when the exchange ends, whatever way it ends: the response was sent (or handed to the backend's library), the client left in the middle of the body, or shutdown cancelled it.
@@ -936,6 +937,23 @@ void *pstrhttp_lookup(
 ```
 
 Finds a value, searching from `node` up to the root. NULL if unset.
+
+<a id="pstrhttp_node_path"></a>
+
+### `pstrhttp_node_path`
+
+```c
+int pstrhttp_node_path(const pstrhttp_node_t *node, pstring_t *out);
+```
+
+Adds the full path pattern of `node` to the end of `out`: the prefixes of
+the nodes above it and its own, joined with `/` (`/api/users/:id`), and
+`/` for the root. Also during initialization, so a module can find out
+where it was mounted and make links to its routes.
+
+**Errors**
+
+EINVAL, ENOMEM.
 
 <a id="pstrhttp_get"></a>
 

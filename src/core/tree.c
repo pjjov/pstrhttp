@@ -14,6 +14,7 @@
 #include "core/server.h"
 
 #include <errno.h>
+#include <pstring/transform.h>
 #include <string.h>
 
 void pstrhttp__tree_init(pstrhttp_t *srv) {
@@ -73,6 +74,39 @@ void pstrhttp__node_path(const pstrhttp_node_t *node, char *out, size_t size) {
     if (w == 0 && size > 1)
         out[w++] = '/';
     out[w] = '\0';
+}
+
+PSTR_API int pstrhttp_node_path(const pstrhttp_node_t *node, pstring_t *out) {
+    const pstrhttp_node_t *it;
+    size_t depth = 0, start;
+
+    if (!node || !out)
+        return EINVAL;
+
+    start = pstrlen(out);
+    for (it = node; it; it = it->parent)
+        depth++;
+
+    /* From the root down. Trees are shallow, so it just walks up again. */
+    while (depth-- > 0) {
+        const char *buf;
+        size_t len;
+
+        it = node;
+        for (size_t i = 0; i < depth; i++)
+            it = it->parent;
+
+        buf = pstrbuf(&it->prefix);
+        len = pstrlen(&it->prefix);
+        while (len > 0 && buf[0] == '/')
+            buf++, len--;
+        while (len > 0 && buf[len - 1] == '/')
+            len--;
+        if (len && (pstrcatc(out, '/') || pstrcats(out, buf, len)))
+            return ENOMEM;
+    }
+
+    return pstrlen(out) == start && pstrcatc(out, '/') ? ENOMEM : 0;
 }
 
 /* ------------------------------------------------------------------------ */

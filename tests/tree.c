@@ -14,6 +14,7 @@
 #include "core/tree.h"
 
 #include <errno.h>
+#include <pstring/pstring.h>
 #include <string.h>
 
 PSTRHTTP_KEY(static, KEY_A, "a");
@@ -279,6 +280,42 @@ static int test_required_missing(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+static void check_path(const pstrhttp_node_t *node, const char *want) {
+    pstring_t path = { 0 };
+
+    PF_ASSERT_ALWAYS_EQ(pstrcats(&path, "x", 1), 0);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_node_path(node, &path), 0);
+    PF_ASSERT_ALWAYS(pstrequals(&path, want, 0) == PSTRING_TRUE);
+    pstrfree(&path);
+}
+
+static int init_node_path(pstrhttp_node_t *root, void *user) {
+    pstrhttp_node_t *api = pstrhttp_group(root, "api/");
+    pstrhttp_node_t *none = pstrhttp_group(api, NULL);
+    pstrhttp_node_t *route;
+    (void)user;
+
+    route = pstrhttp_route(none, PSTRHTTP_GET, "//users/:id", handler);
+    check_path(root, "x/");
+    check_path(pstrhttp_group(root, ""), "x/");
+    check_path(api, "x/api");
+    check_path(none, "x/api");
+    check_path(route, "x/api/users/:id");
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_node_path(NULL, NULL), EINVAL);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_node_path(root, NULL), EINVAL);
+    return 0;
+}
+
+static int test_node_path(int seed, int i) {
+    int error = 0;
+    pstrhttp_t *srv = test_build(init_node_path, NULL, NULL, &error);
+    (void)seed, (void)i;
+
+    PF_ASSERT_ALWAYS_EQ(error, 0);
+    test_free(srv);
+    return PF_TEST_PASS;
+}
+
 const pf_test_t tree_tests[] = {
     { test_sticky_error, "sticky_error" },
     { test_builder_errors, "builder_errors" },
@@ -287,5 +324,6 @@ const pf_test_t tree_tests[] = {
     { test_values, "values" },
     { test_set_failure_frees, "set_failure_frees" },
     { test_required_missing, "required_missing" },
+    { test_node_path, "node_path" },
     { 0 },
 };

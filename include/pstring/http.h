@@ -487,6 +487,14 @@ PSTR_API void *pstrhttp_lookup(
     const pstrhttp_node_t *node, const pstrhttp_key_t *key
 );
 
+/** Adds the full path pattern of `node` to the end of `out`: the prefixes of
+    the nodes above it and its own, joined with `/` (`/api/users/:id`), and
+    `/` for the root. Also during initialization, so a module can find out
+    where it was mounted and make links to its routes.
+    Errors: EINVAL, ENOMEM.
+*/
+PSTR_API int pstrhttp_node_path(const pstrhttp_node_t *node, pstring_t *out);
+
 /** Finds a value, searching the per-request values first, then from the
     matched route (or the root) up to the root. NULL if unset.
 */

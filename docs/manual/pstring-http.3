@@ -315,6 +315,10 @@ pstring\-http \- HTTP server framework.
 .fi
 .PP
 .nf
+\fBint pstrhttp_node_path(const pstrhttp_node_t *node, pstring_t *out);\fR
+.fi
+.PP
+.nf
 \fBvoid *pstrhttp_get(pstrhttp_ctx_t *ctx, const pstrhttp_key_t *key);\fR
 .fi
 .PP
@@ -1152,6 +1156,16 @@ returns NULL for it at runtime.
 .SS pstrhttp_lookup
 .PP
 Finds a value, searching from \fBnode\fR up to the root. NULL if unset.
+.SS pstrhttp_node_path
+.PP
+Adds the full path pattern of \fBnode\fR to the end of \fBout\fR: the prefixes of
+the nodes above it and its own, joined with \fB/\fR (\fB/api/users/:id\fR), and
+\fB/\fR for the root. Also during initialization, so a module can find out
+where it was mounted and make links to its routes.
+.PP
+\fBErrors\fR
+.PP
+EINVAL, ENOMEM.
 .SS pstrhttp_get
 .PP
 Finds a value, searching the per\-request values first, then from the
