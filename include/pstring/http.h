@@ -724,6 +724,26 @@ PSTR_API int pstrhttp_send_fd(
     const char *type
 );
 
+/** Sets `ETag`, and answers 304 if a GET or HEAD request has it in
+    `If-None-Match` (weak comparison, and `*` matches). `etag` is quoted:
+    `"v1"`, or `W/"v1"` if responses with it only mean the same. Returns
+    `PSTRHTTP_NEXT` if a full response is needed, `PSTRHTTP_END` after a 304,
+    or a negative errno code (`-EINVAL` for one that isn't valid). Files have
+    this built in.
+
+    Call it before the expensive part of a handler, but after anything that
+    leads to 404 or a redirect:
+
+    ```c
+    int rc = pstrhttp_etag(ctx, etag);
+    if (rc != PSTRHTTP_NEXT)
+        return rc;
+    ```
+
+    The header stays if the exchange fails later: an ERROR hook can remove it.
+*/
+PSTR_API int pstrhttp_etag(pstrhttp_ctx_t *ctx, const char *etag);
+
 /** Cookie attributes. */
 enum pstrhttp_cookie_flags {
     PSTRHTTP_COOKIE_SECURE = 1u << 0,

@@ -51,7 +51,11 @@ static void make_etag(const pf_stat_t *st, char out[48]) {
    Returns true if one matches. Malformed lists match nothing. */
 static bool none_match(const pstring_t *value, const char *etag) {
     const char *s = pstrbuf(value), *end = s + pstrlen(value);
-    size_t etagLength = strlen(etag);
+    size_t etagLength;
+
+    if (strncmp(etag, "W/", 2) == 0)
+        etag += 2;
+    etagLength = strlen(etag);
 
     for (;;) {
         const char *open, *close;
@@ -271,6 +275,38 @@ static enum range requested_range(
     return parse_range(range, st->size, first, last);
 }
 
+static int send_not_modified(pstrhttp_ctx_t *ctx) {
+    pstrhttp__body_reset(ctx);
+    pstrhttp_remove_header(ctx, "Content-Type");
+    ctx->status = 304;
+    return PSTRHTTP_END;
+}
+
+/* A quoted string without spaces, quotes and control characters inside. */
+static bool is_etag(const char *s) {
+    if (strncmp(s, "W/", 2) == 0)
+        s += 2;
+    if (*s++ != '"')
+        return false;
+    while ((unsigned char)*s > 0x20 && *s != 0x7f && *s != '"')
+        s++;
+    return s[0] == '"' && s[1] == '\0';
+}
+
+PSTR_API int pstrhttp_etag(pstrhttp_ctx_t *ctx, const char *etag) {
+    const pstring_t *h;
+    int rc;
+
+    if (!ctx || !etag || !is_etag(etag))
+        return -EINVAL;
+    if ((rc = pstrhttp_set_header(ctx, "ETag", etag)))
+        return -rc;
+    if (ctx->method != PSTRHTTP_GET && ctx->method != PSTRHTTP_HEAD)
+        return PSTRHTTP_NEXT;
+    h = pstrhttp_header(ctx, "If-None-Match", 0);
+    return h && none_match(h, etag) ? send_not_modified(ctx) : PSTRHTTP_NEXT;
+}
+
 /* `pstrhttp__file_respond`, but `fd` is only taken (and set to -1) by the
    response that sends it. */
 static int respond(
@@ -290,12 +326,8 @@ static int respond(
     if (file_headers(ctx, etag, st.mtime.tv_sec, name, flags))
         return -ENOMEM;
 
-    if (not_modified(ctx, etag, st.mtime.tv_sec)) {
-        pstrhttp__body_reset(ctx);
-        pstrhttp_remove_header(ctx, "Content-Type");
-        ctx->status = 304;
-        return PSTRHTTP_END;
-    }
+    if (not_modified(ctx, etag, st.mtime.tv_sec))
+        return send_not_modified(ctx);
 
     length = st.size;
     switch (requested_range(ctx, etag, &st, &first, &last)) {

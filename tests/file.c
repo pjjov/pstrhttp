@@ -129,6 +129,27 @@ static int fail_after(pstrhttp_ctx_t *ctx) {
     return pstrhttp_throw(ctx, 409, "conflict");
 }
 
+static int tagged(pstrhttp_ctx_t *ctx) {
+    int rc = pstrhttp_etag(ctx, "W/\"v1\"");
+    return rc ? rc : pstrhttp_send(ctx, 200, NULL, "text", 4);
+}
+
+static int bad_tags(pstrhttp_ctx_t *ctx) {
+    static const char *const bad[] = { "",         "v1",      "\"v1",
+                                       "\"a\"b\"", "\"a b\"", "w/\"v1\"" };
+
+    for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+        if (pstrhttp_etag(ctx, bad[i]) != -EINVAL)
+            return pstrhttp_throw(ctx, 500, "%s", bad[i]);
+    }
+    return pstrhttp_send(ctx, 200, NULL, "ok", 2);
+}
+
+/* After the response was made. */
+static int tag_after(pstrhttp_ctx_t *ctx) {
+    return pstrhttp_etag(ctx, "\"v2\"");
+}
+
 static int init_app(pstrhttp_node_t *root, void *user) {
     pstrhttp_node_t *g;
     (void)user;
@@ -139,6 +160,12 @@ static int init_app(pstrhttp_node_t *root, void *user) {
     pstrhttp_route(root, PSTRHTTP_GET, "/fd", fd_handler);
     pstrhttp_route(root, PSTRHTTP_GET, "/fd-bad", fd_bad);
     pstrhttp_route(root, PSTRHTTP_GET, "/fd-text", fd_then_text);
+
+    pstrhttp_route(root, PSTRHTTP_ANY, "/tagged", tagged);
+    pstrhttp_route(root, PSTRHTTP_GET, "/bad-tags", bad_tags);
+    g = pstrhttp_group(root, "/after");
+    pstrhttp_use(g, PSTRHTTP_PHASE_AFTER, tag_after);
+    pstrhttp_route(g, PSTRHTTP_GET, "/fd", fd_handler);
 
     g = pstrhttp_group(root, "/failing");
     pstrhttp_use(g, PSTRHTTP_PHASE_AFTER, fail_after);
@@ -517,10 +544,54 @@ static int test_download_and_fd(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+static int test_etag(int seed, int i) {
+    static const char *const matching[] = {
+        "\"v1\"", "W/\"v1\"", "\"x\", W/\"v1\"", "*"
+    };
+    static const char *const other[] = { "\"v2\"", "v1", "" };
+    struct pstrhttp_response res;
+    pstrhttp_t *srv = open_app();
+    (void)seed, (void)i;
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+
+    for (size_t k = 0; k < 4; k++) {
+        PF_ASSERT_ALWAYS_EQ(
+            GET1("/tagged", "If-None-Match", matching[k], &res), 0
+        );
+        PF_ASSERT_ALWAYS_STR_EQ(test_header(&res, "ETag"), "W/\"v1\"");
+        PF_ASSERT_ALWAYS_NULL(test_header(&res, "Content-Type"));
+        PF_ASSERT_ALWAYS(reply_is(&res, 304, ""));
+    }
+    for (size_t k = 0; k < 3; k++) {
+        PF_ASSERT_ALWAYS_EQ(
+            GET1("/tagged", "If-None-Match", other[k], &res), 0
+        );
+        PF_ASSERT_ALWAYS_STR_EQ(test_header(&res, "ETag"), "W/\"v1\"");
+        PF_ASSERT_ALWAYS(reply_is(&res, 200, "text"));
+    }
+    PF_ASSERT_ALWAYS_EQ(
+        get(srv, "POST", "/tagged", "If-None-Match", "*", NULL, NULL, &res), 0
+    );
+    PF_ASSERT_ALWAYS(reply_is(&res, 200, "text"));
+    PF_ASSERT_ALWAYS_EQ(GET("/bad-tags", &res), 0);
+    PF_ASSERT_ALWAYS(reply_is(&res, 200, "ok"));
+
+    /* Replaces a body, also of a file. */
+    PF_ASSERT_ALWAYS_EQ(GET1("/after/fd", "If-None-Match", "\"v2\"", &res), 0);
+    PF_ASSERT_ALWAYS_NULL(test_header(&res, "Content-Type"));
+    PF_ASSERT_ALWAYS(reply_is(&res, 304, ""));
+    PF_ASSERT_ALWAYS_EQ(GET("/after/fd", &res), 0);
+    PF_ASSERT_ALWAYS(reply_is(&res, 200, "234"));
+
+    close_app(srv);
+    return PF_TEST_PASS;
+}
+
 const pf_test_t file_tests[] = {
     { test_full, "full" },
     { test_ranges, "ranges" },
     { test_conditional, "conditional" },
+    { test_etag, "etag" },
     { test_download_and_fd, "download_and_fd" },
     { 0 },
 };

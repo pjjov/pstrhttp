@@ -499,6 +499,10 @@ pstring\-http \- HTTP server framework.
 .fi
 .PP
 .nf
+\fBint pstrhttp_etag(pstrhttp_ctx_t *ctx, const char *etag);\fR
+.fi
+.PP
+.nf
 \fBenum pstrhttp_cookie_flags {
     PSTRHTTP_COOKIE_SECURE = 1u << 0,
     PSTRHTTP_COOKIE_HTTPONLY = 1u << 1,
@@ -1348,6 +1352,27 @@ descriptor is closed after the exchange, also on failure, or when a
 later \fBpstrhttp_send\fR or an error replaces the body. It must be a
 regular file: backends may send it with \fBsendfile\fR.
 Returns \fBPSTRHTTP_END\fR, or a negative errno code.
+.SS pstrhttp_etag
+.PP
+Sets \fBETag\fR, and answers 304 if a GET or HEAD request has it in
+\fBIf\-None\-Match\fR (weak comparison, and \fB*\fR matches). \fBetag\fR is quoted:
+\fB"v1"\fR, or \fBW/"v1"\fR if responses with it only mean the same. Returns
+\fBPSTRHTTP_NEXT\fR if a full response is needed, \fBPSTRHTTP_END\fR after a 304,
+or a negative errno code (\fB\-EINVAL\fR for one that isn't valid). Files have
+this built in.
+.PP
+Call it before the expensive part of a handler, but after anything that
+leads to 404 or a redirect:
+.PP
+.RS 4
+.nf
+int rc = pstrhttp_etag(ctx, etag);
+if (rc != PSTRHTTP_NEXT)
+    return rc;
+.fi
+.RE
+.PP
+The header stays if the exchange fails later: an ERROR hook can remove it.
 .SS pstrhttp_cookie_flags
 .PP
 Cookie attributes.

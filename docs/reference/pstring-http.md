@@ -126,6 +126,7 @@ valid until the end of the exchange.
 - [`pstrhttp_redirect`](#pstrhttp_redirect) — Responds with a redirect (301, 302, 303, 307 or 308).
 - [`pstrhttp_send_file`](#pstrhttp_send_file) — Responds with a file, supporting ranges and conditional requests.
 - [`pstrhttp_send_fd`](#pstrhttp_send_fd) — Responds with `length` bytes of `fd`, starting at `offset`, keeping the status and setting `Content-Type` if `type` isn't NULL.
+- [`pstrhttp_etag`](#pstrhttp_etag) — Sets `ETag`, and answers 304 if a GET or HEAD request has it in `If-None-Match` (weak comparison, and `*` matches).
 - [`pstrhttp_cookie_flags`](#pstrhttp_cookie_flags) — Cookie attributes.
 - [`pstrhttp_cookie`](#pstrhttp_cookie-2) — A cookie for `pstrhttp_set_cookie`.
 - [`pstrhttp_set_cookie`](#pstrhttp_set_cookie) — Adds a `Set-Cookie` header.
@@ -1419,6 +1420,32 @@ descriptor is closed after the exchange, also on failure, or when a
 later [`pstrhttp_send`](#pstrhttp_send) or an error replaces the body. It must be a
 regular file: backends may send it with `sendfile`.
 Returns `PSTRHTTP_END`, or a negative errno code.
+
+<a id="pstrhttp_etag"></a>
+
+### `pstrhttp_etag`
+
+```c
+int pstrhttp_etag(pstrhttp_ctx_t *ctx, const char *etag);
+```
+
+Sets `ETag`, and answers 304 if a GET or HEAD request has it in
+`If-None-Match` (weak comparison, and `*` matches). `etag` is quoted:
+`"v1"`, or `W/"v1"` if responses with it only mean the same. Returns
+`PSTRHTTP_NEXT` if a full response is needed, `PSTRHTTP_END` after a 304,
+or a negative errno code (`-EINVAL` for one that isn't valid). Files have
+this built in.
+
+Call it before the expensive part of a handler, but after anything that
+leads to 404 or a redirect:
+
+```c
+int rc = pstrhttp_etag(ctx, etag);
+if (rc != PSTRHTTP_NEXT)
+    return rc;
+```
+
+The header stays if the exchange fails later: an ERROR hook can remove it.
 
 <a id="pstrhttp_cookie_flags"></a>
 
