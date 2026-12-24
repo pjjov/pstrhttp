@@ -5,7 +5,7 @@
     SPDX-License-Identifier: Apache-2.0
 */
 
-/*  File responses: `pstrhttp_send_fd`, `pstrhttp_send_file`, and what
+/*  File responses: `pstrhttp_send_fd(_range)`, `pstrhttp_send_file`, and what
     `pstrhttp_static` shares with them (content types, validators,
     conditional and range requests, RFC 9110 sections 8.8, 13 and 14).
 
@@ -29,6 +29,7 @@
 #include <cpolyfill/time.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <iter/vec.h>
 #include <pstring/encoding.h>
 #include <pstring/transform.h>
 #include <stdio.h>
@@ -82,14 +83,16 @@ static bool none_match(const pstring_t *value, const char *etag) {
     }
 }
 
-/* Tests `If-Range`: an exact strong ETag, or the `Last-Modified` date. */
-static bool if_range(const pstring_t *value, const char *etag, time_t mtime) {
+/* Tests `If-Range`: an exact strong ETag, or the `Last-Modified` date. Without
+   an ETag or a date (NULL), those never match. */
+static bool if_range(
+    const pstring_t *value, const pstring_t *etag, const time_t *mtime
+) {
     time_t date;
 
     if (pstrlen(value) && pstrbuf(value)[0] == '"')
-        return pstrlen(value) == strlen(etag)
-            && memcmp(pstrbuf(value), etag, pstrlen(value)) == 0;
-    return pstrhttp__parse_date(value, &date) && date == mtime;
+        return etag && pstrequal(value, etag);
+    return mtime && pstrhttp__parse_date(value, &date) && date == *mtime;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -190,14 +193,16 @@ PSTR_API int pstrhttp_send_fd(
     return PSTRHTTP_END;
 }
 
-/* `Content-Disposition: attachment` with an ASCII fallback name and the
-   UTF-8 name percent-encoded (RFC 6266). */
-static int disposition(pstrhttp_ctx_t *ctx, const char *name) {
-    const char *base = strrchr(name, '/');
+/* An ASCII fallback name and the UTF-8 name percent-encoded (RFC 6266). */
+PSTR_API int pstrhttp_attachment(pstrhttp_ctx_t *ctx, const char *name) {
+    const char *base = name ? strrchr(name, '/') : NULL;
     pstring_t v = { 0 }, text;
     int rc;
 
+    if (!ctx || !name)
+        return EINVAL;
     base = base ? base + 1 : name;
+    pstrhttp_remove_header(ctx, "Content-Disposition");
     rc = pstralloc(&v, 64, pstrhttp__ctx_arena(ctx));
     if (!rc)
         rc = pstrcats(&v, "attachment; filename=\"", 0);
@@ -239,7 +244,7 @@ static int file_headers(
             && pstrhttp_set_header(
                 ctx, "Cache-Control", "public, max-age=31536000, immutable"
             ))
-        || ((flags & PSTRHTTP_FILE_DOWNLOAD) && disposition(ctx, name)))
+        || ((flags & PSTRHTTP_FILE_DOWNLOAD) && pstrhttp_attachment(ctx, name)))
         return ENOMEM;
     return 0;
 }
@@ -261,8 +266,9 @@ static bool not_modified(pstrhttp_ctx_t *ctx, const char *etag, time_t mtime) {
 /* The range asked for, if the request has one that counts. */
 static enum range requested_range(
     pstrhttp_ctx_t *ctx,
-    const char *etag,
-    const pf_stat_t *st,
+    const pstring_t *etag,
+    const time_t *mtime,
+    uint64_t size,
     uint64_t *first,
     uint64_t *last
 ) {
@@ -270,9 +276,9 @@ static enum range requested_range(
     const pstring_t *condition = pstrhttp_header(ctx, "If-Range", 0);
 
     if (ctx->method != PSTRHTTP_GET || !range
-        || (condition && !if_range(condition, etag, st->mtime.tv_sec)))
+        || (condition && !if_range(condition, etag, mtime)))
         return RANGE_NONE;
-    return parse_range(range, st->size, first, last);
+    return parse_range(range, size, first, last);
 }
 
 static int send_not_modified(pstrhttp_ctx_t *ctx) {
@@ -307,32 +313,23 @@ PSTR_API int pstrhttp_etag(pstrhttp_ctx_t *ctx, const char *etag) {
     return h && none_match(h, etag) ? send_not_modified(ctx) : PSTRHTTP_NEXT;
 }
 
-/* `pstrhttp__file_respond`, but `fd` is only taken (and set to -1) by the
-   response that sends it. */
-static int respond(
-    pstrhttp_ctx_t *ctx, int *fd, const char *name, unsigned flags
+/* Sends the first `length` bytes of `fd`, or the range of them that the request
+   asks for. `fd` is only taken (and set to -1) by the response that sends it. */
+static int send_range(
+    pstrhttp_ctx_t *ctx,
+    int *fd,
+    uint64_t length,
+    const pstring_t *etag,
+    const time_t *mtime,
+    const char *type
 ) {
-    char etag[48], value[96];
-    uint64_t first = 0, last = 0, length;
-    pf_stat_t st;
+    uint64_t first = 0, last = 0, size = length;
+    char value[96];
     int rc, taken;
 
-    if (pf_fstat(*fd, &st))
-        return -errno;
-    if (st.type != PF_FILE_REGULAR)
-        return st.type == PF_FILE_DIR ? -EISDIR : -EACCES;
-
-    make_etag(&st, etag);
-    if (file_headers(ctx, etag, st.mtime.tv_sec, name, flags))
-        return -ENOMEM;
-
-    if (not_modified(ctx, etag, st.mtime.tv_sec))
-        return send_not_modified(ctx);
-
-    length = st.size;
-    switch (requested_range(ctx, etag, &st, &first, &last)) {
+    switch (requested_range(ctx, etag, mtime, size, &first, &last)) {
     case RANGE_UNSAT:
-        snprintf(value, sizeof(value), "bytes */%" PRIu64, length);
+        snprintf(value, sizeof(value), "bytes */%" PRIu64, size);
         rc = pstrhttp_send(ctx, 416, NULL, NULL, 0);
         if (rc == PSTRHTTP_END
             && pstrhttp_set_header(ctx, "Content-Range", value))
@@ -346,7 +343,7 @@ static int respond(
             "bytes %" PRIu64 "-%" PRIu64 "/%" PRIu64,
             first,
             last,
-            length
+            size
         );
         if (pstrhttp_set_header(ctx, "Content-Range", value))
             return -ENOMEM;
@@ -361,12 +358,32 @@ static int respond(
 
     taken = *fd;
     *fd = -1;
-    return pstrhttp_send_fd(
-        ctx,
-        taken,
-        (int64_t)first,
-        (int64_t)length,
-        pstrhttp__content_type(name)
+    return pstrhttp_send_fd(ctx, taken, (int64_t)first, (int64_t)length, type);
+}
+
+/* `pstrhttp__file_respond`, but `fd` is only taken by the response. */
+static int respond(
+    pstrhttp_ctx_t *ctx, int *fd, const char *name, unsigned flags
+) {
+    char etag[48];
+    pstring_t tag;
+    pf_stat_t st;
+
+    if (pf_fstat(*fd, &st))
+        return -errno;
+    if (st.type != PF_FILE_REGULAR)
+        return st.type == PF_FILE_DIR ? -EISDIR : -EACCES;
+
+    make_etag(&st, etag);
+    if (file_headers(ctx, etag, st.mtime.tv_sec, name, flags))
+        return -ENOMEM;
+
+    if (not_modified(ctx, etag, st.mtime.tv_sec))
+        return send_not_modified(ctx);
+
+    tag = pstrhttp__slice(etag, strlen(etag));
+    return send_range(
+        ctx, fd, st.size, &tag, &st.mtime.tv_sec, pstrhttp__content_type(name)
     );
 }
 
@@ -375,6 +392,27 @@ int pstrhttp__file_respond(
 ) {
     int rc = respond(ctx, &fd, name, flags);
 
+    if (fd >= 0)
+        pf_close(fd);
+    return rc;
+}
+
+PSTR_API int pstrhttp_send_fd_range(
+    pstrhttp_ctx_t *ctx, int fd, int64_t length, const char *type
+) {
+    const pstring_t *etag = NULL;
+    int rc = -EINVAL;
+
+    if (ctx && fd >= 0 && length >= 0) {
+        VECFOREACH(ctx->resHeaders, h) {
+            if (pstrhttp__casecmp(&h->name, "ETag", 4))
+                etag = &h->value;
+        }
+        pstrhttp_remove_header(ctx, "Content-Range");
+        rc = -pstrhttp_set_header(ctx, "Accept-Ranges", "bytes");
+        if (!rc)
+            rc = send_range(ctx, &fd, (uint64_t)length, etag, NULL, type);
+    }
     if (fd >= 0)
         pf_close(fd);
     return rc;

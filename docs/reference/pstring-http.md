@@ -126,6 +126,8 @@ valid until the end of the exchange.
 - [`pstrhttp_redirect`](#pstrhttp_redirect) — Responds with a redirect (301, 302, 303, 307 or 308).
 - [`pstrhttp_send_file`](#pstrhttp_send_file) — Responds with a file, supporting ranges and conditional requests.
 - [`pstrhttp_send_fd`](#pstrhttp_send_fd) — Responds with `length` bytes of `fd`, starting at `offset`, keeping the status and setting `Content-Type` if `type` isn't NULL.
+- [`pstrhttp_send_fd_range`](#pstrhttp_send_fd_range) — Responds with the first `length` bytes of `fd`, supporting ranges: a GET with one byte range gets 206, or 416 if it can't be satisfied.
+- [`pstrhttp_attachment`](#pstrhttp_attachment) — Sets `Content-Disposition`, so that browsers save the response as a file.
 - [`pstrhttp_etag`](#pstrhttp_etag) — Sets `ETag`, and answers 304 if a GET or HEAD request has it in `If-None-Match` (weak comparison, and `*` matches).
 - [`pstrhttp_cookie_flags`](#pstrhttp_cookie_flags) — Cookie attributes.
 - [`pstrhttp_cookie`](#pstrhttp_cookie-2) — A cookie for `pstrhttp_set_cookie`.
@@ -1420,6 +1422,39 @@ descriptor is closed after the exchange, also on failure, or when a
 later [`pstrhttp_send`](#pstrhttp_send) or an error replaces the body. It must be a
 regular file: backends may send it with `sendfile`.
 Returns `PSTRHTTP_END`, or a negative errno code.
+
+<a id="pstrhttp_send_fd_range"></a>
+
+### `pstrhttp_send_fd_range`
+
+```c
+int pstrhttp_send_fd_range(
+    pstrhttp_ctx_t *ctx, int fd, int64_t length, const char *type
+);
+```
+
+Responds with the first `length` bytes of `fd`, supporting ranges: a GET
+with one byte range gets 206, or 416 if it can't be satisfied. The rest is
+like [`pstrhttp_send_fd`](#pstrhttp_send_fd), except that the status becomes 200. For files
+without a name, or with an `ETag` of their own: set it before, with
+[`pstrhttp_etag`](#pstrhttp_etag). An `If-Range` only matches if that is strong and the same.
+Returns `PSTRHTTP_END`, or a negative errno code.
+
+<a id="pstrhttp_attachment"></a>
+
+### `pstrhttp_attachment`
+
+```c
+int pstrhttp_attachment(pstrhttp_ctx_t *ctx, const char *name);
+```
+
+Sets `Content-Disposition`, so that browsers save the response as a file.
+`name` is UTF-8 and can have any characters; only what follows the last
+`/` is used.
+
+**Errors**
+
+EINVAL, ENOMEM.
 
 <a id="pstrhttp_etag"></a>
 

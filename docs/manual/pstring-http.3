@@ -499,6 +499,16 @@ pstring\-http \- HTTP server framework.
 .fi
 .PP
 .nf
+\fBint pstrhttp_send_fd_range(
+    pstrhttp_ctx_t *ctx, int fd, int64_t length, const char *type
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_attachment(pstrhttp_ctx_t *ctx, const char *name);\fR
+.fi
+.PP
+.nf
 \fBint pstrhttp_etag(pstrhttp_ctx_t *ctx, const char *etag);\fR
 .fi
 .PP
@@ -1352,6 +1362,23 @@ descriptor is closed after the exchange, also on failure, or when a
 later \fBpstrhttp_send\fR or an error replaces the body. It must be a
 regular file: backends may send it with \fBsendfile\fR.
 Returns \fBPSTRHTTP_END\fR, or a negative errno code.
+.SS pstrhttp_send_fd_range
+.PP
+Responds with the first \fBlength\fR bytes of \fBfd\fR, supporting ranges: a GET
+with one byte range gets 206, or 416 if it can't be satisfied. The rest is
+like \fBpstrhttp_send_fd\fR, except that the status becomes 200. For files
+without a name, or with an \fBETag\fR of their own: set it before, with
+\fBpstrhttp_etag\fR. An \fBIf\-Range\fR only matches if that is strong and the same.
+Returns \fBPSTRHTTP_END\fR, or a negative errno code.
+.SS pstrhttp_attachment
+.PP
+Sets \fBContent\-Disposition\fR, so that browsers save the response as a file.
+\fBname\fR is UTF\-8 and can have any characters; only what follows the last
+\fB/\fR is used.
+.PP
+\fBErrors\fR
+.PP
+EINVAL, ENOMEM.
 .SS pstrhttp_etag
 .PP
 Sets \fBETag\fR, and answers 304 if a GET or HEAD request has it in

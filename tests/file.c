@@ -112,6 +112,23 @@ static int fd_handler(pstrhttp_ctx_t *ctx) {
     return pstrhttp_send_fd(ctx, open_hello(), 2, 3, "text/x");
 }
 
+/* The first 8 of 10 bytes, with the tag from the query. */
+static int fd_range(pstrhttp_ctx_t *ctx) {
+    const pstring_t *weak = pstrhttp_query(ctx, "weak", 0);
+    int rc = pstrhttp_etag(ctx, weak ? "W/\"v1\"" : "\"v1\"");
+
+    if (!rc)
+        rc = -pstrhttp_attachment(ctx, "dir/a \"b\".txt");
+    return rc ? rc : pstrhttp_send_fd_range(ctx, open_hello(), 8, "text/x");
+}
+
+static int fd_range_bad(pstrhttp_ctx_t *ctx) {
+    if (pstrhttp_send_fd_range(ctx, -1, 1, NULL) != -EINVAL
+        || pstrhttp_attachment(ctx, NULL) != EINVAL)
+        return pstrhttp_throw(ctx, 409, "accepted");
+    return pstrhttp_send_fd_range(ctx, open_hello(), -1, NULL);
+}
+
 static int fd_bad(pstrhttp_ctx_t *ctx) {
     /* Both fail; the second closes its descriptor. */
     int rc = pstrhttp_send_fd(ctx, -1, 0, 1, NULL);
@@ -159,6 +176,8 @@ static int init_app(pstrhttp_node_t *root, void *user) {
     pstrhttp_route(root, PSTRHTTP_GET, "/dir", directory);
     pstrhttp_route(root, PSTRHTTP_GET, "/fd", fd_handler);
     pstrhttp_route(root, PSTRHTTP_GET, "/fd-bad", fd_bad);
+    pstrhttp_route(root, PSTRHTTP_GET, "/fd-range", fd_range);
+    pstrhttp_route(root, PSTRHTTP_GET, "/fd-range-bad", fd_range_bad);
     pstrhttp_route(root, PSTRHTTP_GET, "/fd-text", fd_then_text);
 
     pstrhttp_route(root, PSTRHTTP_ANY, "/tagged", tagged);
@@ -544,6 +563,72 @@ static int test_download_and_fd(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+static int test_fd_range(int seed, int i) {
+    static const struct {
+        const char *url, *range, *condition;
+        int status;
+        const char *body, *contentRange;
+    } cases[] = {
+        { "/fd-range", NULL, NULL, 200, "01234567", NULL },
+        { "/fd-range", "bytes=2-4", NULL, 206, "234", "bytes 2-4/8" },
+        { "/fd-range", "bytes=6-", "\"v1\"", 206, "67", "bytes 6-7/8" },
+        { "/fd-range", "bytes=8-", NULL, 416, "", "bytes */8" },
+        { "/fd-range", "bytes=1-", "\"v2\"", 200, "01234567", NULL },
+        /* No date is known, and weak tags don't promise the same bytes. */
+        { "/fd-range",
+          "bytes=1-",
+          "Thu, 01 Jan 1970 00:00:00 GMT",
+          200,
+          "01234567",
+          NULL },
+        { "/fd-range?weak=1", "bytes=1-", "W/\"v1\"", 200, "01234567", NULL },
+        { "/fd-range?weak=1", "bytes=1-1", NULL, 206, "1", "bytes 1-1/8" },
+    };
+    struct pstrhttp_response res;
+    pstrhttp_t *srv = open_app();
+    int fds;
+    (void)seed, (void)i;
+    PF_ASSERT_ALWAYS_NOT_NULL(srv);
+
+    fds = count_fds();
+    for (size_t k = 0; k < sizeof(cases) / sizeof(*cases); k++) {
+        const char *range = cases[k].range, *condition = cases[k].condition;
+        const char *got;
+
+        PF_ASSERT_ALWAYS_EQ(
+            get(srv,
+                NULL,
+                cases[k].url,
+                range ? "Range" : NULL,
+                range,
+                condition ? "If-Range" : NULL,
+                condition,
+                &res),
+            0
+        );
+        got = test_header(&res, "Content-Range");
+        if (cases[k].contentRange)
+            PF_ASSERT_ALWAYS_STR_EQ(got, cases[k].contentRange);
+        else
+            PF_ASSERT_ALWAYS_NULL(got);
+        PF_ASSERT_ALWAYS_STR_EQ(test_header(&res, "Accept-Ranges"), "bytes");
+        PF_ASSERT_ALWAYS_STR_EQ(
+            test_header(&res, "Content-Disposition"),
+            "attachment; filename=\"a _b_.txt\"; "
+            "filename*=UTF-8''a%20%22b%22.txt"
+        );
+        PF_ASSERT_ALWAYS(reply_is(&res, cases[k].status, cases[k].body));
+    }
+    PF_ASSERT_ALWAYS_EQ(GET1("/fd-range", "If-None-Match", "\"v1\"", &res), 0);
+    PF_ASSERT_ALWAYS(reply_is(&res, 304, ""));
+    PF_ASSERT_ALWAYS_EQ(GET("/fd-range-bad", &res), 0);
+    PF_ASSERT_ALWAYS(reply_is(&res, 500, NULL));
+    PF_ASSERT_ALWAYS_EQ(count_fds(), fds);
+
+    close_app(srv);
+    return PF_TEST_PASS;
+}
+
 static int test_etag(int seed, int i) {
     static const char *const matching[] = {
         "\"v1\"", "W/\"v1\"", "\"x\", W/\"v1\"", "*"
@@ -593,5 +678,6 @@ const pf_test_t file_tests[] = {
     { test_conditional, "conditional" },
     { test_etag, "etag" },
     { test_download_and_fd, "download_and_fd" },
+    { test_fd_range, "fd_range" },
     { 0 },
 };

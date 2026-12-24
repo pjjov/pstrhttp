@@ -724,6 +724,24 @@ PSTR_API int pstrhttp_send_fd(
     const char *type
 );
 
+/** Responds with the first `length` bytes of `fd`, supporting ranges: a GET
+    with one byte range gets 206, or 416 if it can't be satisfied. The rest is
+    like `pstrhttp_send_fd`, except that the status becomes 200. For files
+    without a name, or with an `ETag` of their own: set it before, with
+    `pstrhttp_etag`. An `If-Range` only matches if that is strong and the same.
+    Returns `PSTRHTTP_END`, or a negative errno code.
+*/
+PSTR_API int pstrhttp_send_fd_range(
+    pstrhttp_ctx_t *ctx, int fd, int64_t length, const char *type
+);
+
+/** Sets `Content-Disposition`, so that browsers save the response as a file.
+    `name` is UTF-8 and can have any characters; only what follows the last
+    `/` is used.
+    Errors: EINVAL, ENOMEM.
+*/
+PSTR_API int pstrhttp_attachment(pstrhttp_ctx_t *ctx, const char *name);
+
 /** Sets `ETag`, and answers 304 if a GET or HEAD request has it in
     `If-None-Match` (weak comparison, and `*` matches). `etag` is quoted:
     `"v1"`, or `W/"v1"` if responses with it only mean the same. Returns
