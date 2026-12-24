@@ -333,6 +333,16 @@ PSTR_API pstrhttp_node_t *pstrhttp_root(pstrhttp_t *srv);
 
 /** Group: Building the tree (initialization only) */
 
+/** Makes `pstrhttp_open` fail with `error`, an errno code, and logs the
+    message. For initialization callbacks that can say more than the code
+    they return: `return pstrhttp_fail(node, EINVAL, "no color '%s'", s);`
+    Like after an error of a builder, later calls do nothing, and only the
+    first error is logged. Returns `error`, or EINVAL if it isn't positive.
+*/
+PSTR_API int pstrhttp_fail(
+    pstrhttp_node_t *node, int error, const char *format, ...
+);
+
 /** Name: Path syntax
 
     Paths of groups and routes follow these rules:

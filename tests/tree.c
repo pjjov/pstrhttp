@@ -316,6 +316,26 @@ static int test_node_path(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+static int init_fail(pstrhttp_node_t *root, void *user) {
+    (void)user;
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_fail(NULL, EIO, "nothing"), EIO);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_fail(root, ENOENT, "no '%s'", "x"), ENOENT);
+    PF_ASSERT_ALWAYS_EQ(pstrhttp_fail(root, -1, "second"), EINVAL);
+    return 0; /* Fails anyway */
+}
+
+static int test_fail(int seed, int i) {
+    struct test_log log = { 0 };
+    int error = 0;
+    (void)seed, (void)i;
+
+    PF_ASSERT_ALWAYS_NULL(test_build(init_fail, NULL, &log, &error));
+    PF_ASSERT_ALWAYS_EQ(error, ENOENT);
+    PF_ASSERT_ALWAYS_EQ(log.count, 1);
+    PF_ASSERT_ALWAYS(strcmp(log.first, "no 'x'") == 0);
+    return PF_TEST_PASS;
+}
+
 const pf_test_t tree_tests[] = {
     { test_sticky_error, "sticky_error" },
     { test_builder_errors, "builder_errors" },
@@ -325,5 +345,6 @@ const pf_test_t tree_tests[] = {
     { test_set_failure_frees, "set_failure_frees" },
     { test_required_missing, "required_missing" },
     { test_node_path, "node_path" },
+    { test_fail, "fail" },
     { 0 },
 };

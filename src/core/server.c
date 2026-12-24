@@ -117,6 +117,26 @@ int pstrhttp__fail(pstrhttp_t *srv, int error, const char *format, ...) {
     return error;
 }
 
+PSTR_API int pstrhttp_fail(
+    pstrhttp_node_t *node, int error, const char *format, ...
+) {
+    va_list ap;
+
+    if (error <= 0 || !format)
+        error = EINVAL;
+    /* NULL is a node whose creation failed, which is recorded already. */
+    if (!node || node->srv->error)
+        return error;
+
+    node->srv->error = error;
+    if (format) {
+        va_start(ap, format);
+        vlog(node->srv, PSTRHTTP_LOG_ERROR, format, ap);
+        va_end(ap);
+    }
+    return error;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Lifecycle                                                                */
 /* ------------------------------------------------------------------------ */

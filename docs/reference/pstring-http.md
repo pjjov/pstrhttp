@@ -72,6 +72,7 @@ valid until the end of the exchange.
 - [`pstrhttp_close`](#pstrhttp_close) — Stops the server if needed and waits for it, calls the destructors of attached values and frees the server.
 - [`pstrhttp_port`](#pstrhttp_port) — Returns the bound port, useful with `port == 0`.
 - [`pstrhttp_root`](#pstrhttp_root) — Returns the root node.
+- [`pstrhttp_fail`](#pstrhttp_fail) — Makes `pstrhttp_open` fail with `error`, an errno code, and logs the message.
 - [`Path syntax`](#path-syntax) — Paths of groups and routes follow these rules:
 - [`pstrhttp_group`](#pstrhttp_group) — Adds a group of routes under `prefix` (may be "" or NULL).
 - [`pstrhttp_mount`](#pstrhttp_mount) — Adds a group under `prefix` and runs `init` on it.
@@ -662,6 +663,22 @@ Returns the root node. After initialization the tree can't be changed,
 but values can still be read with [`pstrhttp_lookup`](#pstrhttp_lookup).
 
 ## Building the tree (initialization only)
+
+<a id="pstrhttp_fail"></a>
+
+### `pstrhttp_fail`
+
+```c
+int pstrhttp_fail(
+    pstrhttp_node_t *node, int error, const char *format, ...
+);
+```
+
+Makes [`pstrhttp_open`](#pstrhttp_open) fail with `error`, an errno code, and logs the
+message. For initialization callbacks that can say more than the code
+they return: `return pstrhttp_fail(node, EINVAL, "no color '%s'", s);`
+Like after an error of a builder, later calls do nothing, and only the
+first error is logged. Returns `error`, or EINVAL if it isn't positive.
 
 <a id="path-syntax"></a>
 

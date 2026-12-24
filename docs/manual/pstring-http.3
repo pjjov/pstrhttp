@@ -205,6 +205,12 @@ pstring\-http \- HTTP server framework.
 .fi
 .PP
 .nf
+\fBint pstrhttp_fail(
+    pstrhttp_node_t *node, int error, const char *format, ...
+);\fR
+.fi
+.PP
+.nf
 \fBpstrhttp_node_t *pstrhttp_group(
     pstrhttp_node_t *parent, const char *prefix
 );\fR
@@ -1033,6 +1039,13 @@ Returns the bound port, useful with \fBport == 0\fR.
 Returns the root node. After initialization the tree can't be changed,
 but values can still be read with \fBpstrhttp_lookup\fR.
 .SH BUILDING THE TREE (INITIALIZATION ONLY)
+.SS pstrhttp_fail
+.PP
+Makes \fBpstrhttp_open\fR fail with \fBerror\fR, an errno code, and logs the
+message. For initialization callbacks that can say more than the code
+they return: \fBreturn pstrhttp_fail(node, EINVAL, "no color '%s'", s);\fR
+Like after an error of a builder, later calls do nothing, and only the
+first error is logged. Returns \fBerror\fR, or EINVAL if it isn't positive.
 .SS Path syntax
 .PP
 Paths of groups and routes follow these rules:
