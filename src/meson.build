@@ -20,6 +20,7 @@ src = files(
     'http/response.c',
     'http/static.c',
     'http/stream.c',
+    'middleware/compress.c',
     'middleware/cors.c',
     'middleware/headers.c',
     'middleware/proxy.c',
@@ -49,6 +50,10 @@ endif
 
 lib_deps = core_deps + backend_deps
 
+if zlib_dep.found()
+    lib_deps += zlib_dep
+endif
+
 if serde_dep.found()
     src += files('http/json.c')
     lib_deps += serde_dep
@@ -60,7 +65,7 @@ if template_dep.found()
 endif
 
 # Only functions marked with PSTR_API are exported.
-lib_args = backend_args
+lib_args = backend_args + feature_args
 if host_machine.system() in ['windows', 'cygwin']
     if get_option('default_library') != 'static'
         lib_args += '-DPSTR_API=__declspec(dllexport)'
@@ -93,5 +98,5 @@ pstrhttp_internal_dep = declare_dependency(
     link_with: lib_internal,
     include_directories: [inc, include_directories('.')],
     dependencies: lib_deps,
-    compile_args: backend_args,
+    compile_args: backend_args + feature_args,
 )

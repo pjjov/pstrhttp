@@ -41,6 +41,7 @@ src/http/                       what handlers use
   file.{c,h}                    send_fd/send_file: validators, conditionals,
                                 ranges
   mime.c, date.c                content types by extension, HTTP dates
+  accept.h                      lists with qualities (`Accept`), inline
   static.c                      static file trees (dotfiles, symlinks, index)
   stream.{c,h}                  streamed responses: queue, back-pressure,
                                 SSE, sleep/kick handshake with the backend
@@ -52,6 +53,8 @@ src/middleware/                 built-in hooks; what the core calls itself is in
   headers.c                     security headers, `secure_equal`
   proxy.c                       client address and scheme from trusted proxies
   ratelimit.c, cors.c           rate limits, CORS
+  compress.c                    gzip, a step of the pipeline after AFTER hooks;
+                                needs the `compression` option (zlib)
 src/ws/                         WebSockets
   ws.{c,h}                      send queue and public API
   handshake.c                   handshake checks, hand-over of the socket
@@ -128,8 +131,9 @@ shows contention that sockets hide.
 `--wrap-mode=forcefallback` may leave an untracked
 `subprojects/xxhash.wrap`; don't commit it.
 
-Backends, JSON and templates are meson features (`-Dmicrohttpd=enabled`,
-`-Dfastcgi=disabled`, `-Dhttp1=disabled`, `-Djson=`, `-Dtemplate=`). Backend options structs
+Backends, JSON, templates and compression are meson features (`-Dmicrohttpd=enabled`,
+`-Dfastcgi=disabled`, `-Dhttp1=disabled`, `-Djson=`, `-Dtemplate=`,
+`-Dcompression=`). Backend options structs
 start with `enum pstrhttp_backend backend;`, which `pstrhttp_open` checks.
 Tests that need a backend skip (`pf_test_skip`, exit 77) when it isn't
 built. Backend tests (`tests/server.c`) run a real server on

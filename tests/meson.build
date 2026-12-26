@@ -33,6 +33,7 @@ tests = executable(
     unit_sources,
     'main.c',
     'client.c',
+    'compress.c',
     'file.c',
     'helpers.c',
     'lifecycle.c',

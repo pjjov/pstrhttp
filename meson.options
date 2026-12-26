@@ -11,6 +11,8 @@ option('json', type: 'feature', value: 'auto',
     description: 'Build the JSON helpers (pstring/http/json.h) over pstring-serde')
 option('template', type: 'feature', value: 'auto',
     description: 'Build the HTML templates (pstring/http/template.h) over pstring-template, needs json')
+option('compression', type: 'feature', value: 'auto',
+    description: 'Compress responses (pstrhttp_use_compression) with zlib')
 option('tests', type: 'boolean', value: true,
     description: 'Build the test suite')
 option('fuzz', type: 'boolean', value: false,

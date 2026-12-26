@@ -676,6 +676,20 @@ void pstrhttp_ws_set_data(pstrhttp_ws_t *ws, void *data);\fR
 .fi
 .PP
 .nf
+\fBstruct pstrhttp_compression {
+    int level;
+    size_t minLength;
+    size_t maxLength;
+};\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_use_compression(
+    pstrhttp_node_t *node, const struct pstrhttp_compression *options
+);\fR
+.fi
+.PP
+.nf
 \fBstruct pstrhttp_header {
     const char *name;
     const char *value;
@@ -1652,6 +1666,45 @@ first. Both arguments must be non\-zero (EINVAL).
 Compares two strings in time that depends only on their lengths, for
 tokens and password hashes. Returns non\-zero if they are equal; NULL
 is equal to nothing.
+.SH COMPRESSION
+.SS pstrhttp_compression
+.PP
+Options for \fBpstrhttp_use_compression\fR. Zero for a default.
+.PP
+\fBMembers\fR
+.TP
+\fIlevel\fR
+1 (fast) to 9 (small), 0 for 6, \-1 for none
+.TP
+\fIminLength\fR
+Smaller bodies are sent as they are, 0 for 1 KiB
+.TP
+\fImaxLength\fR
+Larger ones as well, 0 for 1 MiB
+.SS pstrhttp_use_compression
+.PP
+Compresses responses under \fBnode\fR with gzip, if the client accepts it. The
+options are copied, NULL means the defaults, and the nearest node's apply.
+.PP
+This is done once, after all hooks: AFTER hooks see and change the plain
+body, wherever they are. Bodies from memory and files are compressed if
+their \fBContent\-Type\fR is text, JSON, XML, JavaScript or another format that
+isn't compressed already, and if that makes them smaller. Those responses
+get \fBVary: Accept\-Encoding\fR, for every client.
+.PP
+A compressed response has a weak \fBETag\fR, as its bytes differ, and no
+\fBAccept\-Ranges\fR. Conditional requests still match. Streams, ranges and
+responses with \fBContent\-Encoding\fR or \fBCache\-Control: no\-transform\fR are left
+alone; use the latter for a page that has both a secret and text chosen by
+others, whose size could tell them the secret (the BREACH attack).
+.PP
+Nothing is cached, so each response takes time: about 25 ms for 1 MiB at
+the default level. With \fBworkers\fR that happens on a worker.
+.PP
+\fBErrors\fR
+.PP
+EINVAL (invalid level), ENOMEM, ENOTSUP (the library was built
+without the \fBcompression\fR option).
 .SH TESTING
 .SS pstrhttp_header
 .PP

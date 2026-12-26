@@ -48,6 +48,10 @@ if template_dep.found() and not serde_dep.found()
     template_dep = dependency('', required: false)
 endif
 
+# Optional compression of responses
+zlib_dep = dependency('zlib', required: get_option('compression'))
+feature_args = zlib_dep.found() ? ['-DPSTRHTTP_HAS_ZLIB'] : []
+
 # Backends
 microhttpd_dep = dependency(
     'libmicrohttpd',
@@ -162,6 +166,7 @@ summary(
     {
         'JSON (pstring-serde)': serde_dep.found(),
         'Templates (pstring-template)': template_dep.found(),
+        'Compression (zlib)': zlib_dep.found(),
     },
     section: 'Features',
     bool_yn: true,

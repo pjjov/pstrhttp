@@ -15,7 +15,8 @@
     A step that fails (BEFORE, BODY, HANDLER or an AFTER hook) moves to
     ERROR, which then continues with AFTER. `ctx->index` is the next hook
     of the current stage, and `ctx->depthLimit` keeps ERROR and AFTER to
-    the nodes whose BEFORE hooks ran.
+    the nodes whose BEFORE hooks ran. AFTER ends with a step of its own that
+    compresses the response (`pstrhttp__compress`).
 
     Suspension: `pstrhttp_suspend` sets `ctx->suspend` to SET. When the
     step returns, the backend parks the connection and SET becomes PARKED.
@@ -654,8 +655,13 @@ static int run(pstrhttp_ctx_t *ctx) {
             rc = next_hook(ctx, route->after);
             if (rc > 0)
                 return PSTRHTTP__RUN_OK;
-            if (rc < 0)
+            if (rc < 0 && pstrhttp__compress_wanted(ctx)) {
+                /* Takes a while: offloaded like any hook. */
+                if (call(ctx, pstrhttp__compress))
+                    return PSTRHTTP__RUN_OK;
+            } else if (rc < 0) {
                 ctx->stage = PSTRHTTP__STAGE_SEND;
+            }
             break;
 
         case PSTRHTTP__STAGE_SEND:

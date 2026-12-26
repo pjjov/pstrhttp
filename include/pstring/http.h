@@ -1040,6 +1040,39 @@ PSTR_API int pstrhttp_use_rate_limit(
 */
 PSTR_API int pstrhttp_secure_equal(const pstring_t *a, const pstring_t *b);
 
+/** Group: Compression */
+
+/** Options for `pstrhttp_use_compression`. Zero for a default. */
+struct pstrhttp_compression {
+    int level;        /**< 1 (fast) to 9 (small), 0 for 6, -1 for none */
+    size_t minLength; /**< Smaller bodies are sent as they are, 0 for 1 KiB */
+    size_t maxLength; /**< Larger ones as well, 0 for 1 MiB */
+};
+
+/** Compresses responses under `node` with gzip, if the client accepts it. The
+    options are copied, NULL means the defaults, and the nearest node's apply.
+
+    This is done once, after all hooks: AFTER hooks see and change the plain
+    body, wherever they are. Bodies from memory and files are compressed if
+    their `Content-Type` is text, JSON, XML, JavaScript or another format that
+    isn't compressed already, and if that makes them smaller. Those responses
+    get `Vary: Accept-Encoding`, for every client.
+
+    A compressed response has a weak `ETag`, as its bytes differ, and no
+    `Accept-Ranges`. Conditional requests still match. Streams, ranges and
+    responses with `Content-Encoding` or `Cache-Control: no-transform` are left
+    alone; use the latter for a page that has both a secret and text chosen by
+    others, whose size could tell them the secret (the BREACH attack).
+
+    Nothing is cached, so each response takes time: about 25 ms for 1 MiB at
+    the default level. With `workers` that happens on a worker.
+    Errors: "EINVAL (invalid level), ENOMEM, ENOTSUP (the library was built
+    without the `compression` option)."
+*/
+PSTR_API int pstrhttp_use_compression(
+    pstrhttp_node_t *node, const struct pstrhttp_compression *options
+);
+
 /** Group: Testing */
 
 /** A request header for `pstrhttp_dispatch`. */

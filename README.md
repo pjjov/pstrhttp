@@ -60,7 +60,7 @@ int main(void) {
   `pstring-template`. The same page is sent whole to a browser and without its
   layout to htmx.
 - **Responses:** files with ranges and conditional requests, directory
-  trees, streams with back-pressure, Server-Sent Events.
+  trees, streams with back-pressure, Server-Sent Events, gzip compression.
 - **Asynchronous work:** any step can suspend its exchange and have another
   thread resume it. A worker pool runs handlers that block. Cleanup can be
   deferred to the end of an exchange, also when the client leaves early.
@@ -102,6 +102,7 @@ meson install -C build
 | `microhttpd` | auto | The libmicrohttpd backend |
 | `json` | auto | JSON helpers, `<pstring/http/json.h>` |
 | `template` | auto | HTML templates, `<pstring/http/template.h>`, needs `json` |
+| `compression` | auto | `pstrhttp_use_compression`, needs zlib |
 | `tests`, `examples` | true | Built and run by `meson test` |
 | `benchmarks` | false | `build/bench/pstrhttp-bench` |
 | `fuzz` | false | libFuzzer targets, needs clang |

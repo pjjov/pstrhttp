@@ -99,6 +99,8 @@ struct pstrhttp_ctx_t {
     bool corsDone;
     const struct pstrhttp__cors *preflight;
 
+    bool compressDone; /** compress.c saw the response */
+
     /* Request body. */
     enum pstrhttp__input input;
     bool hasLength; /** `Content-Length` was sent */

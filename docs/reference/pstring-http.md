@@ -154,6 +154,8 @@ valid until the end of the exchange.
 - [`pstrhttp_use_security_headers`](#pstrhttp_use_security_headers) — Adds common security headers under `node`, in an AFTER hook, to responses that don't have them yet (so handlers can override them): `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: SAMEORIGIN`, and on secure connections (`pstrhttp_is_secure`) `Strict-Transport-Security: max-age=31536000`.
 - [`pstrhttp_use_rate_limit`](#pstrhttp_use_rate_limit) — Limits each client to `requests` per `windowMs` under `node`, in a BEFORE hook, answering 429 with `Retry-After` beyond that.
 - [`pstrhttp_secure_equal`](#pstrhttp_secure_equal) — Compares two strings in time that depends only on their lengths, for tokens and password hashes.
+- [`pstrhttp_compression`](#pstrhttp_compression) — Options for `pstrhttp_use_compression`.
+- [`pstrhttp_use_compression`](#pstrhttp_use_compression) — Compresses responses under `node` with gzip, if the client accepts it.
 - [`pstrhttp_header`](#pstrhttp_header-2) — A request header for `pstrhttp_dispatch`.
 - [`pstrhttp_request`](#pstrhttp_request) — A request for `pstrhttp_dispatch`.
 - [`pstrhttp_response`](#pstrhttp_response) — A response captured by `pstrhttp_dispatch`.
@@ -1947,6 +1949,61 @@ int pstrhttp_secure_equal(const pstring_t *a, const pstring_t *b);
 Compares two strings in time that depends only on their lengths, for
 tokens and password hashes. Returns non-zero if they are equal; NULL
 is equal to nothing.
+
+## Compression
+
+<a id="pstrhttp_compression"></a>
+
+### `pstrhttp_compression`
+
+```c
+struct pstrhttp_compression {
+    int level;
+    size_t minLength;
+    size_t maxLength;
+};
+```
+
+Options for [`pstrhttp_use_compression`](#pstrhttp_use_compression). Zero for a default.
+
+**Members**
+
+- `level` — 1 (fast) to 9 (small), 0 for 6, -1 for none
+- `minLength` — Smaller bodies are sent as they are, 0 for 1 KiB
+- `maxLength` — Larger ones as well, 0 for 1 MiB
+
+<a id="pstrhttp_use_compression"></a>
+
+### `pstrhttp_use_compression`
+
+```c
+int pstrhttp_use_compression(
+    pstrhttp_node_t *node, const struct pstrhttp_compression *options
+);
+```
+
+Compresses responses under `node` with gzip, if the client accepts it. The
+options are copied, NULL means the defaults, and the nearest node's apply.
+
+This is done once, after all hooks: AFTER hooks see and change the plain
+body, wherever they are. Bodies from memory and files are compressed if
+their `Content-Type` is text, JSON, XML, JavaScript or another format that
+isn't compressed already, and if that makes them smaller. Those responses
+get `Vary: Accept-Encoding`, for every client.
+
+A compressed response has a weak `ETag`, as its bytes differ, and no
+`Accept-Ranges`. Conditional requests still match. Streams, ranges and
+responses with `Content-Encoding` or `Cache-Control: no-transform` are left
+alone; use the latter for a page that has both a secret and text chosen by
+others, whose size could tell them the secret (the BREACH attack).
+
+Nothing is cached, so each response takes time: about 25 ms for 1 MiB at
+the default level. With `workers` that happens on a worker.
+
+**Errors**
+
+EINVAL (invalid level), ENOMEM, ENOTSUP (the library was built
+without the `compression` option).
 
 ## Testing
 
