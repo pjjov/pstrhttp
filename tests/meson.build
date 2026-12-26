@@ -9,7 +9,7 @@ endif
 unit_sources = []
 unit_args = []
 if serde_dep.found()
-    unit_sources += 'json.c'
+    unit_sources += ['json.c', 'view.c']
     unit_args += '-DPSTRHTTP_TEST_JSON'
 endif
 if template_dep.found()

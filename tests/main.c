@@ -41,6 +41,7 @@ static const pf_suite_t suites[] = {
 #endif
 #ifdef PSTRHTTP_TEST_JSON
     { "json", 1, json_tests },
+    { "view", 1, view_tests },
 #endif
 #ifdef PSTRHTTP_TEST_TEMPLATE
     { "template", 1, template_tests },

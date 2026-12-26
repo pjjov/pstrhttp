@@ -24,6 +24,7 @@ include/pstring/http/<name>.h   backend options and native handles
                                 (microhttpd, fastcgi)
 include/pstring/http/json.h     JSON helpers over pstring-serde (optional)
 include/pstring/http/template.h HTML templates over pstring-template (optional)
+include/pstring/http/view.h     values answered as HTML or JSON (with JSON)
 src/core/                       the tree, routing and the life of an exchange
   server.{c,h}                  lifecycle, backend selection, log, sticky errors
   tree.{c,h}                    builders, hooks, keyed values, destructors
@@ -46,6 +47,8 @@ src/http/                       what handlers use
   stream.{c,h}                  streamed responses: queue, back-pressure,
                                 SSE, sleep/kick handshake with the backend
   json.c                        built only with the `json` option
+  view.c                        views: the format from `Accept` or the query,
+                                and the hooks that render; built with `json`
   template.c                    template sets, layouts, rendering, htmx; built
                                 only with the `template` option
 src/middleware/                 built-in hooks; what the core calls itself is in

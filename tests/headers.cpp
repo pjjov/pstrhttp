@@ -12,6 +12,7 @@
 #include <pstring/http/microhttpd.h>
 #ifdef PSTRHTTP_TEST_JSON
     #include <pstring/http/json.h>
+    #include <pstring/http/view.h>
 #endif
 #ifdef PSTRHTTP_TEST_TEMPLATE
     #include <pstring/http/template.h>

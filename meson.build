@@ -51,6 +51,9 @@ endif
 # Optional compression of responses
 zlib_dep = dependency('zlib', required: get_option('compression'))
 feature_args = zlib_dep.found() ? ['-DPSTRHTTP_HAS_ZLIB'] : []
+if template_dep.found()
+    feature_args += '-DPSTRHTTP_HAS_TEMPLATE'
+endif
 
 # Backends
 microhttpd_dep = dependency(
@@ -105,6 +108,7 @@ install_headers('include/pstring/http.h', subdir: 'pstring')
 extra_headers = backend_headers
 if serde_dep.found()
     extra_headers += 'include/pstring/http/json.h'
+    extra_headers += 'include/pstring/http/view.h'
 endif
 if template_dep.found()
     extra_headers += 'include/pstring/http/template.h'

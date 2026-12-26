@@ -571,6 +571,8 @@ static int render_ctx(
     const char *why = "";
     int rc;
 
+    if (ctx->noLayout)
+        around = NULL;
     if (around && set->fragment) {
         rc = set->fragment(ctx);
         if (rc < 0)

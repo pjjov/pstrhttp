@@ -20,6 +20,7 @@ extern const pf_test_t pipeline_tests[];
 extern const pf_test_t request_tests[];
 extern const pf_test_t response_tests[];
 extern const pf_test_t json_tests[];
+extern const pf_test_t view_tests[];
 extern const pf_test_t template_tests[];
 extern const pf_test_t microhttpd_tests[];
 extern const pf_test_t worker_tests[];

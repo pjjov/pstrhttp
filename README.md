@@ -59,6 +59,7 @@ int main(void) {
 - **HTML:** pages, layouts and fragments from templates, through
   `pstring-template`. The same page is sent whole to a browser and without its
   layout to htmx.
+- **Views:** one route answers with a page or with JSON, as the client asks.
 - **Responses:** files with ranges and conditional requests, directory
   trees, streams with back-pressure, Server-Sent Events, gzip compression.
 - **Asynchronous work:** any step can suspend its exchange and have another
@@ -100,7 +101,7 @@ meson install -C build
 | `http1` | enabled | The built-in HTTP/1.1 server |
 | `fastcgi` | enabled | The FastCGI backend |
 | `microhttpd` | auto | The libmicrohttpd backend |
-| `json` | auto | JSON helpers, `<pstring/http/json.h>` |
+| `json` | auto | JSON helpers and views, `<pstring/http/json.h>` and `view.h` |
 | `template` | auto | HTML templates, `<pstring/http/template.h>`, needs `json` |
 | `compression` | auto | `pstrhttp_use_compression`, needs zlib |
 | `tests`, `examples` | true | Built and run by `meson test` |
@@ -144,6 +145,7 @@ pstrhttp_response_free(&res);
 - [HTTP server framework](./docs/reference/pstring-http.md), start here
 - [JSON bodies](./docs/reference/pstring-http-json.md)
 - [HTML templates](./docs/reference/pstring-http-template.md)
+- [Views, HTML or JSON](./docs/reference/pstring-http-view.md)
 - [FastCGI backend](./docs/reference/pstring-http-fastcgi.md)
 - [libmicrohttpd backend](./docs/reference/pstring-http-microhttpd.md)
 

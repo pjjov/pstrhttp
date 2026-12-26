@@ -55,7 +55,7 @@ if zlib_dep.found()
 endif
 
 if serde_dep.found()
-    src += files('http/json.c')
+    src += files('http/json.c', 'http/view.c')
     lib_deps += serde_dep
 endif
 

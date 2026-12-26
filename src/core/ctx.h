@@ -99,6 +99,8 @@ struct pstrhttp_ctx_t {
     bool corsDone;
     const struct pstrhttp__cors *preflight;
 
+    bool noLayout; /** Pages are sent without it, set by view.c */
+
     bool compressDone; /** compress.c saw the response */
 
     /* Request body. */

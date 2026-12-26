@@ -1,0 +1,133 @@
+.TH "PSTRING\-HTTP\-VIEW" "3" "" "pstrhttp 2.0" "pstrhttp manual"
+.SH NAME
+pstring\-http\-view \- One route for HTML and JSON.
+.SH SYNOPSIS
+.nf
+\fB#include <pstring/http/view.h>\fR
+.fi
+.PP
+.nf
+\fBenum pstrhttp_format {
+    PSTRHTTP_FORMAT_HTML = 1,
+    PSTRHTTP_FORMAT_FRAGMENT,
+    PSTRHTTP_FORMAT_JSON,
+};\fR
+.fi
+.PP
+.nf
+\fBstruct pstrhttp_views {
+    const char *query;
+    int jsonOnly;
+};\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_use_views(
+    pstrhttp_node_t *node, const struct pstrhttp_views *options
+);\fR
+.fi
+.PP
+.nf
+\fBint pstrhttp_view(
+    pstrhttp_ctx_t *ctx,
+    int status,
+    const char *name,
+    pserde_fn fn,
+    const void *value
+);\fR
+.fi
+.PP
+.nf
+\fBenum pstrhttp_format pstrhttp_format(pstrhttp_ctx_t *ctx);\fR
+.fi
+.SH DESCRIPTION
+.PP
+Installed when the library is built with the \fBjson\fR option. A handler sets
+a view, which is a value and its \fBpserde_fn\fR, and hooks answer with what
+the client asked for: a page from a template (see
+\fB<pstring/http/template.h>\fR) or JSON:
+.PP
+.RS 4
+.nf
+static int list_users(pstrhttp_ctx_t *ctx) {
+    struct users *users = ...; // in pstrhttp_arena(ctx)
+    return pstrhttp_view(ctx, 200, "users/list", users_fields, users);
+}
+
+static int init(pstrhttp_node_t *root, void *user) {
+    struct pstrhttp_templates t = { .dir = "views", .layout = "main" };
+    struct pstrhttp_views v = { .query = "format" };
+
+    pstrhttp_use_templates(root, &t);
+    pstrhttp_use_views(root, &v);
+    pstrhttp_route(root, PSTRHTTP_GET, "/users", list_users);
+    return 0;
+}
+.fi
+.RE
+.PP
+Browsers get the page at \fB/users\fR, and programs that send \fBAccept: application/json\fR the same fields as JSON, as does \fB/users?format=json\fR.
+Failures are answered in the same format.
+.PP
+Everything is JSON if the library is built without the \fBtemplate\fR option.
+.SH REFERENCE
+.SS pstrhttp_format
+.PP
+What a view is rendered as.
+.PP
+\fBValues\fR
+.TP
+\fIPSTRHTTP_FORMAT_FRAGMENT\fR
+HTML without the layout
+.SS pstrhttp_views
+.PP
+Options for \fBpstrhttp_use_views\fR. Zero\-initialize, then set what you
+need.
+.PP
+\fBMembers\fR
+.TP
+\fIquery\fR
+Name of a query parameter that chooses the format before \fBAccept\fR
+does: \fBhtml\fR, \fBfragment\fR or \fBjson\fR. Anything else in it is answered
+with 400. NULL for none.
+.TP
+\fIjsonOnly\fR
+Always answer with JSON.
+.SS pstrhttp_use_views
+.PP
+Answers views and failures under \fBnode\fR in the format that the client asks
+for. The options are copied, NULL means the defaults, and the nearest
+node's apply. For requests that match no route, those of the root do.
+.PP
+It adds a BEFORE hook that checks the query, an AFTER hook that renders the
+view and an ERROR hook, which is \fBpstrhttp_json_errors\fR or
+\fBpstrhttp_template_errors\fR. AFTER hooks that need the body have to be added
+after this call, or to a node above. ERROR hooks that only change
+something, such as removing headers, have to be added before it.
+.PP
+\fBErrors\fR
+.PP
+EINVAL, ENOMEM.
+.SS pstrhttp_view
+.PP
+Responds with a view: the template \fBname\fR, or the one of the route if it's
+NULL (\fBpstrhttp_template\fR), or JSON without it. \fBname\fR and \fBvalue\fR have to
+live as long as the exchange, so allocate them from \fBpstrhttp_arena\fR. It is
+rendered by the AFTER hook, with the status of the response at that time,
+and replaces any other body. The last view set counts, and none does if the
+exchange fails.
+.PP
+Values that only the page needs belong in \fBpstrhttp_template_vars\fR.
+Returns \fBPSTRHTTP_END\fR, or a negative errno code: \fB\-EINVAL\fR also if there
+is no \fBpstrhttp_use_views\fR above the route.
+.SS pstrhttp_format
+.PP
+Returns the format that a view or failure of this request is rendered in,
+for example to have it in an \fBETag\fR. The query parameter counts first. Then
+it is JSON if \fBAccept\fR prefers that to HTML, or names it and has HTML only
+in a wildcard; without a preference it is HTML. Adds \fBVary: Accept\fR the
+first time that the header is read.
+.PP
+A page can also be sent without its layout if this returns
+\fBPSTRHTTP_FORMAT_HTML\fR: the \fBfragment\fR callback of
+\fBstruct pstrhttp_templates\fR still decides, such as for htmx.
