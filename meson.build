@@ -22,7 +22,7 @@ inc = include_directories('include')
 
 # Core dependencies, minimum versions follow subprojects/*.wrap
 allocator_dep = dependency('allocator_t', version: '>= 1.4.0')
-cpolyfill_dep = dependency('cpolyfill', version: '>= 2.3.0')
+cpolyfill_dep = dependency('cpolyfill', version: '>= 2.4.0')
 libiter_dep = dependency('libiter', version: '>= 3.1.0')
 pstring_dep = dependency('pstring', version: '>= 2.1.0')
 
