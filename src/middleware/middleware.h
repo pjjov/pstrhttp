@@ -26,7 +26,7 @@ void pstrhttp__cors_find(pstrhttp_ctx_t *ctx);
     of unmatched requests). Returns `PSTRHTTP_END` or a negative errno. */
 int pstrhttp__cors_preflight(pstrhttp_ctx_t *ctx);
 
-/** Addresses tracked by the rate limits of `node`, for tests. */
+/** Clients tracked by the rate limits of `node`, for tests. */
 size_t pstrhttp__rate_limit_count(const pstrhttp_node_t *node);
 
 #endif /* PSTRHTTP_MIDDLEWARE_H */

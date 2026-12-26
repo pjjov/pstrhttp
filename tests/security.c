@@ -516,6 +516,45 @@ static int test_rate_limit(int seed, int i) {
     return PF_TEST_PASS;
 }
 
+/* An IPv6 /64 is one client, and a mapped IPv4 address the plain one. */
+static int test_rate_limit_clients(int seed, int i) {
+    static const struct {
+        const char *addr;
+        int status;
+    } steps[] = {
+        { "2001:db8:1:2::1", 200 },
+        { "2001:db8:1:2:ffff:ffff:ffff:ffff", 429 },
+        { "2001:DB8:1:2:0::7", 429 },
+        { "2001:db8:1:3::1", 200 },
+        { "fe80::1%eth0", 200 },
+        { "fe80::2%eth0", 429 },
+        { "::ffff:10.0.0.1", 200 },
+        { "10.0.0.1", 429 },
+        { "::ffff:10.0.0.2", 200 },
+        /* Not addresses: compared as text. */
+        { "", 200 },
+        { "", 429 },
+        { "unix", 200 },
+        { "unix:2", 200 },
+        { "unix", 429 },
+        { "a name that is much longer than any address could ever be", 200 },
+        { "a name that is much longer than any address could ever be", 429 },
+    };
+    pstrhttp_t *srv = build(init_limits, 0);
+    (void)seed, (void)i;
+
+    for (size_t k = 0; k < sizeof(steps) / sizeof(*steps); k++) {
+        int status = from(srv, "/slow", steps[k].addr, NULL);
+
+        if (status != steps[k].status)
+            pf_test_log("'%s': %d", steps[k].addr, status);
+        PF_ASSERT_ALWAYS_EQ(status, steps[k].status);
+    }
+
+    test_free(srv);
+    return PF_TEST_PASS;
+}
+
 static int test_rate_limit_refill(int seed, int i) {
     pstrhttp_t *srv = build(init_limits, 0);
     char retry[24];
@@ -948,6 +987,7 @@ const pf_test_t security_tests[] = {
     { test_proxy_x_forwarded, "proxy_x_forwarded" },
     { test_proxy_forwarded, "proxy_forwarded" },
     { test_rate_limit, "rate_limit" },
+    { test_rate_limit_clients, "rate_limit_clients" },
     { test_rate_limit_refill, "rate_limit_refill" },
     { test_rate_limit_bound, "rate_limit_bound" },
     { test_rate_limit_threads, "rate_limit_threads" },

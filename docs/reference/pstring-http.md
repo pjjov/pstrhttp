@@ -152,7 +152,7 @@ valid until the end of the exchange.
 - [`pstrhttp_cors`](#pstrhttp_cors) — Options for `pstrhttp_use_cors`.
 - [`pstrhttp_use_cors`](#pstrhttp_use_cors) — Handles CORS under `node`, in a BEFORE hook.
 - [`pstrhttp_use_security_headers`](#pstrhttp_use_security_headers) — Adds common security headers under `node`, in an AFTER hook, to responses that don't have them yet (so handlers can override them): `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: SAMEORIGIN`, and on secure connections (`pstrhttp_is_secure`) `Strict-Transport-Security: max-age=31536000`.
-- [`pstrhttp_use_rate_limit`](#pstrhttp_use_rate_limit) — Limits each client address (`pstrhttp_remote_addr`) to `requests` per `windowMs` under `node`, in a BEFORE hook, answering 429 with `Retry-After` beyond that.
+- [`pstrhttp_use_rate_limit`](#pstrhttp_use_rate_limit) — Limits each client to `requests` per `windowMs` under `node`, in a BEFORE hook, answering 429 with `Retry-After` beyond that.
 - [`pstrhttp_secure_equal`](#pstrhttp_secure_equal) — Compares two strings in time that depends only on their lengths, for tokens and password hashes.
 - [`pstrhttp_header`](#pstrhttp_header-2) — A request header for `pstrhttp_dispatch`.
 - [`pstrhttp_request`](#pstrhttp_request) — A request for `pstrhttp_dispatch`.
@@ -1927,11 +1927,12 @@ int pstrhttp_use_rate_limit(
 );
 ```
 
-Limits each client address ([`pstrhttp_remote_addr`](#pstrhttp_remote_addr)) to `requests`
-per `windowMs` under `node`, in a BEFORE hook, answering 429 with
+Limits each client to `requests` per `windowMs` under `node`, in a BEFORE hook, answering 429 with
 `Retry-After` beyond that. A client may send `requests` at once, then
-one every `windowMs / requests`. Nested limits all apply, each with
-its own count. Each limit tracks up to 65536 addresses; when that
+one every `windowMs / requests`. A client is an IPv4 address or an IPv6
+/64 (of [`pstrhttp_remote_addr`](#pstrhttp_remote_addr)), as a single computer can use every
+address in the latter. Nested limits all apply, each with
+its own count. Each limit tracks up to 65536 clients; when that
 fills up, the ones closest to their full allowance are forgotten
 first. Both arguments must be non-zero (EINVAL).
 
